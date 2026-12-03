@@ -1,28 +1,64 @@
 /**
- * 自动排版(2026-11-23 v1.2.0 补全)。
+ * 自动排版(2026-11-23 v1.2.0 补全;v1.6.0 升级盘古中英文空格/智能中文标点/图片居中)。
  *
- * 旧实现的「清除行首尾空格 / 合并连续空行」两个选项只计算从未写回文档,
- * 「粘贴时自动应用」也没有接线——面板四个勾选里三个是空转的。本模块把排版规则
- * 做成纯函数 typesetDoc(在给定事务上追加步骤),供「立即执行」与粘贴后自动应用共用。
+ * 本模块把排版规则做成纯函数 typesetDoc(在给定事务上追加步骤,一步撤销),
+ * 供「立即执行」与粘贴后自动应用共用。
  *
- * 规则(均不触碰代码块——代码块自身即文本块,块内缩进是代码语义):
- * - emptyParas 删除空段落:无内容或仅空白字符的段落整段删除
- * - mergeBlank 合并连续空行:同级相邻的空段落只留第一个,其余删除
- * - trimSpaces 清除行首尾空格:段落首/尾文本节点两端的空格、制表符、全角空格、nbsp
- *
- * 结构约束:文档至少保留一个块;列表项/任务项的首个段落是 schema 必需子节点
- * (listItem = paragraph block*),这类段落只能清空不能删除。
- * range 给定时只处理落在 [from,to) 内的段落(粘贴场景:只排新贴入的内容)。
+ * 规则(均不触碰代码块与行内代码——代码块/代码片段内缩进与符号是代码语义):
+ * - emptyParas    删除空段落:无内容或仅空白字符的段落整段删除
+ * - mergeBlank    合并连续空行:同级相邻的空段落只留第一个,其余删除
+ * - trimSpaces    清除行首尾空格:段落首/尾文本节点两端的空格、制表符、全角空格、nbsp
+ * - panguSpace    中英文/数字自动加空格(盘古之白),支持跨行内格式边界,跳过代码与链接 URL
+ * - cnPunctuation 中文语境半角标点(,!?;: 与含中文的圆括号)规范为全角,避开小数点/时间/URL
+ * - centerImages  独立图片一键居中(清除左/右浮动)
  *
  * @param {Transaction} tr
- * @param {{emptyParas?:boolean, mergeBlank?:boolean, trimSpaces?:boolean}} opts
+ * @param {object} opts
  * @param {{from:number,to:number}|null} range
- * @returns {{removed:number, merged:number, trimmed:number}|null} 无改动返回 null
+ * @returns {{removed:number, merged:number, trimmed:number, spaced:number, punct:number, centered:number}|null}
  */
 const WS_ONLY = /^[ \t\u00a0\u3000\ufeff]*$/;
 const LEAD = /^[ \t\u00a0\u3000\ufeff]+/;
 const TRAIL = /[ \t\u00a0\u3000\ufeff]+$/;
 const ITEM_TYPES = ['listItem', 'taskItem'];
+
+const CJK = '[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]';
+const RE_CJK_LATIN = new RegExp('(' + CJK + ')([A-Za-z0-9])', 'g');
+const RE_LATIN_CJK = new RegExp('([A-Za-z0-9])(' + CJK + ')', 'g');
+const RE_PCT_CJK = new RegExp('(\\d%)(' + CJK + ')', 'g');
+const RE_CJK_END = new RegExp(CJK + '$');
+const RE_CJK_START = new RegExp('^' + CJK);
+const RE_LATIN_END = /[A-Za-z0-9]$/;
+const RE_LATIN_START = /^[A-Za-z0-9]/;
+const RE_URL_LIKE = /^(?:https?:\/\/|www\.|mailto:)/i;
+const CN_PUNCT_MAP = { ',': '，', '!': '！', '?': '？', ';': '；', ':': '：' };
+const RE_CN_PUNCT = new RegExp('(' + CJK + '|[）)】》」”])([,!?;:])(?![/\\\\])', 'g');
+const RE_CN_PAREN = new RegExp('(' + CJK + ')\\(([^()\\n]*' + CJK + '[^()\\n]*)\\)', 'g');
+
+/** 盘古之白:中英文与数字间自动补半角空格 */
+export function panguText(text) {
+  if (!text) return text;
+  return text
+    .replace(RE_CJK_LATIN, '$1 $2')
+    .replace(RE_LATIN_CJK, '$1 $2')
+    .replace(RE_PCT_CJK, '$1 $2');
+}
+
+/** 中文语境半角标点规范为全角(避开 URL / 小数点 / 时间) */
+export function fixCnPunctuation(text) {
+  if (!text) return text;
+  return text
+    .replace(RE_CN_PAREN, '$1（$2）')
+    .replace(RE_CN_PUNCT, (_, ch, p) => ch + (CN_PUNCT_MAP[p] || p));
+}
+
+function isProtectedTextNode(node) {
+  if (!node.isText || !node.text) return true;
+  const marks = node.marks || [];
+  if (marks.some((m) => m.type.name === 'code')) return true;
+  if (marks.some((m) => m.type.name === 'link') && RE_URL_LIKE.test(node.text.trim())) return true;
+  return false;
+}
 
 function isBlank(p) {
   let blank = true;
@@ -57,11 +93,10 @@ export function typesetDoc(tr, opts, range) {
   const paras = [];
   /* 文档内容区起点位置为 0:其直接子节点位置 = offset */
   collect(doc, 0, inRange, paras);
-  if (!paras.length) return null;
 
   const planned = new Map(); /* parent → 已计划删除的子节点数 */
   const ops = []; /* { from, to }:待删除区间(段落整段 / 段内空白) */
-  const stats = { removed: 0, merged: 0, trimmed: 0 };
+  const stats = { removed: 0, merged: 0, trimmed: 0, spaced: 0, punct: 0, centered: 0 };
   const clear = (p) => ops.push({ from: p.pos + 1, to: p.pos + 1 + p.node.content.size });
   const drop = (p) => {
     const isItemFirst = ITEM_TYPES.indexOf(p.parent.type.name) >= 0 && p.index === 0;
@@ -107,16 +142,95 @@ export function typesetDoc(tr, opts, range) {
     });
   }
 
-  if (!ops.length) return null;
-  /* 从后往前应用:前面的位置不受影响;被前一个(更靠后的)区间包含的子区间跳过 */
-  ops.sort((a, b) => b.from - a.from);
-  let coveredFrom = Infinity;
-  ops.forEach(({ from, to }) => {
-    if (to > coveredFrom) return;
-    tr.delete(from, to);
-    coveredFrom = from;
-  });
+  if (ops.length) {
+    /* 从后往前应用:前面的位置不受影响;被前一个(更靠后的)区间包含的子区间跳过 */
+    ops.sort((a, b) => b.from - a.from);
+    let coveredFrom = Infinity;
+    ops.forEach(({ from, to }) => {
+      if (to > coveredFrom) return;
+      tr.delete(from, to);
+      coveredFrom = from;
+    });
+  }
+
+  /* 映射后续范围(删除段落/空白后坐标已变化) */
+  const liveRange = range ? { from: tr.mapping.map(range.from, -1), to: tr.mapping.map(range.to, 1) } : null;
+  const inLive = liveRange ? (pos, end) => end > liveRange.from && pos < liveRange.to : () => true;
+
+  /* 盘古中英文空格 + 中文标点规范(跳过代码块、行内代码与链接 URL;保持原有行内格式) */
+  if (o.panguSpace || o.cnPunctuation) {
+    const edits = []; /* { from, to, text, marks } */
+    tr.doc.descendants((node, pos) => {
+      if (node.type.spec.code === true) return false;
+      if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return true;
+      if (!inLive(pos, pos + node.nodeSize)) return false;
+      const children = [];
+      node.forEach((child, off) => { children.push({ child, at: pos + 1 + off }); });
+      children.forEach(({ child, at }, i) => {
+        if (isProtectedTextNode(child)) return;
+        let next = child.text;
+        if (o.panguSpace) {
+          const s = panguText(next);
+          if (s !== next) { stats.spaced++; next = s; }
+        }
+        if (o.cnPunctuation) {
+          const s = fixCnPunctuation(next);
+          if (s !== next) { stats.punct++; next = s; }
+        }
+        if (next !== child.text) {
+          edits.push({ from: at, to: at + child.nodeSize, text: next, marks: child.marks });
+        }
+        /* 跨行内格式边界补空格(如 中文<strong>Vue</strong> → 中文 <strong>Vue</strong>) */
+        if (o.panguSpace && i + 1 < children.length) {
+          const right = children[i + 1].child;
+          if (!isProtectedTextNode(right)) {
+            const leftTail = next;
+            const rightHead = right.text;
+            const needGap = (RE_CJK_END.test(leftTail) && RE_LATIN_START.test(rightHead))
+              || (RE_LATIN_END.test(leftTail) && RE_CJK_START.test(rightHead));
+            if (needGap) {
+              /* 边界空格优先取 mark 更少的一侧(并剥除 link),避免把空格卷进 <strong>/<a> 内 */
+              const boundary = at + child.nodeSize;
+              const lm = (child.marks || []).filter((m) => m.type.name !== 'link');
+              const rm = (right.marks || []).filter((m) => m.type.name !== 'link');
+              const gapMarks = rm.length < lm.length ? rm : lm;
+              edits.push({ from: boundary, to: boundary, text: ' ', marks: gapMarks });
+              stats.spaced++;
+            }
+          }
+        }
+      });
+      return false;
+    });
+    /* 逆序应用(同位置插入先于替换,避免越界) */
+    edits.sort((a, b) => (b.from - a.from) || (b.to - a.to));
+    const schema = tr.doc.type.schema;
+    edits.forEach((ed) => {
+      tr.replaceWith(ed.from, ed.to, schema.text(ed.text, ed.marks));
+    });
+  }
+
+  /* 独立图片一键居中 */
+  if (o.centerImages) {
+    tr.doc.descendants((node, pos) => {
+      if (node.type.name !== 'image') return true;
+      if (!inLive(pos, pos + node.nodeSize)) return false;
+      if (node.attrs.center && !node.attrs.float) return false;
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, center: true, float: null });
+      stats.centered++;
+      return false;
+    });
+  }
+
   return tr.docChanged ? stats : null;
 }
 
-export const TYPESET_DEFAULTS = { emptyParas: true, trimSpaces: true, mergeBlank: true, paste: false };
+export const TYPESET_DEFAULTS = {
+  emptyParas: true,
+  trimSpaces: true,
+  mergeBlank: true,
+  panguSpace: true,
+  cnPunctuation: false,
+  centerImages: false,
+  paste: false
+};

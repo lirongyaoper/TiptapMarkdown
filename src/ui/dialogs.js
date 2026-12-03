@@ -305,8 +305,9 @@ D.template = (inst) => {
 D.help = () => {
   dialog({ title: '帮助', width: '540px', noFooter: true, body: h('div', { class: 'lry-help' , html:
     '<p><b>常用快捷键</b>:Ctrl+B 加粗 / Ctrl+I 斜体 / Ctrl+U 下划线 / Ctrl+K 链接 / Ctrl+Shift+H 高亮 / Ctrl+\\ 清除格式 / Ctrl+Alt+1~6 标题 / Ctrl+Alt+0 正文 / Ctrl+Alt+F 插入脚注 / Ctrl+F 查找 / Ctrl+H 替换 / Ctrl+Z 撤销 / Ctrl+Shift+Z 重做 / Ctrl+Shift+V 纯文本粘贴 / Ctrl+/ Markdown 分栏 / Ctrl+Shift+Enter 全屏 / Alt+↑↓ 上下移动当前块 / F8 专注模式 / F9 打字机居中 / Esc 关闭弹窗</p>' +
-    '<p><b>插入与重排</b>:行首或空格后输入 <code>/</code> 唤起插入面板(↑↓ 选择、回车确认),支持选项卡、书签卡片、脚注、画板等;块左侧 <code>⋮⋮</code> 可直接拖拽调整块顺序</p>' +
-    '<p><b>Markdown</b>:边写边转(# 标题、**加粗**、- 列表、&gt; 引用、``` 代码、$公式$、==高亮==、[链接](地址)、![图](地址));直接粘贴 Markdown 文本自动识别;支持 <code>:::fold</code> / <code>:::cols</code> / <code>:::tabs</code> 与 <code>[^1]</code> 脚注双向往返</p>' +
+    '<p><b>丝滑输入与包裹</b>:选中文字后按 <code>`</code> 一键转行内代码,按 <code>(</code> <code>（</code> <code>[</code> <code>【</code> <code>"</code> <code>“</code> <code>「</code> <code>《</code> 自动成对包裹;行首输入 <code>/</code> 或全角 <code>／</code> 唤起插入面板(支持 ←/→/Tab 切分组、记录最近常用);划词气泡条支持直接转换块类型与唤起 AI</p>' +
+    '<p><b>Markdown 与语雀块</b>:边写边转(# 标题、**加粗**、- 列表、&gt; / 》 引用、``` 代码、$公式$、==高亮==、[链接](地址)、![图](地址)、-&gt;/&lt;-/=&gt; 箭头、行首 <code>:::info</code> / <code>:::fold</code> / <code>:::tabs</code> + 空格);光标进高亮块或状态卡浮现专属切色条;支持 <code>:::fold</code> / <code>:::cols</code> / <code>:::tabs</code> 与 <code>[^1]</code> 脚注双向往返</p>' +
+    '<p><b>自动排版</b>:支持删除空段、清首尾空格、并空行、中英文与数字自动加空格(盘古之白)、中文标点规范与图片一键居中(均一步撤销,跳过代码与链接)</p>' +
     '<p><b>表格</b>:点击「插入表格」用 10×10 网格直选行列;光标进表格浮现行/列操作条,拖动列边界调列宽(支持触屏);Tab 切换单元格</p>' +
     '<p><b>图片</b>:点击图片出现对齐/宽度/预览/说明操作条,拖右下角等比缩放(实时显示像素尺寸,支持触屏),双击进入编辑</p>' +
     '<p><b>代码块</b>:顶栏可搜索切换语言、填写可选文件名标题、切换自动换行与一键复制;编辑时实时语法高亮;Tab / Shift+Tab 缩进与反缩进;空行回车、Esc 或末行按 ↓ 跳出代码块</p>' +

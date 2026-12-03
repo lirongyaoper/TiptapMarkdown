@@ -31,18 +31,23 @@ export function mountBubbleMenu(inst, tools, opts) {
   /* mousedown 阻止默认:防止点按钮先触发编辑器 blur 丢选区 */
   bar.addEventListener('mousedown', (e) => e.preventDefault());
   const actives = [];
+  const labelUpdaters = [];
   tools.forEach((t) => {
     if (t === '|') { bar.appendChild(h('span', { class: 'lry-bubble-sep' })); return; }
+    const labelSpan = t.label ? h('span', { class: 'lry-bubble-label' }, typeof t.label === 'function' ? t.label(ed) : t.label) : null;
     const btn = h('button', {
-      type: 'button', class: 'lry-bubble-btn', title: t.title, 'aria-label': t.title,
+      type: 'button',
+      class: 'lry-bubble-btn' + (t.label ? ' lry-bubble-txt' : ''),
+      title: t.title, 'aria-label': t.title,
       onclick: (e) => {
         e.preventDefault();
         try { t.run(ed, inst, btn); } catch (err) { console.error('[lry-editor] bubble 命令异常', err); }
         /* 命令后主动同步高亮(部分命令不触发 selectionUpdate) */
         syncActive();
       }
-    }, h('span', { class: 'lry-bubble-icon', html: ICONS[t.icon] || '' }));
-    if (t.active) actives.push({ btn, name: t.active });
+    }, t.icon ? h('span', { class: 'lry-bubble-icon', html: ICONS[t.icon] || '' }) : null, labelSpan);
+    if (t.active) actives.push({ btn, active: t.active });
+    if (typeof t.label === 'function' && labelSpan) labelUpdaters.push({ span: labelSpan, fn: t.label });
     bar.appendChild(btn);
   });
   bar.style.display = 'none';
@@ -67,10 +72,14 @@ export function mountBubbleMenu(inst, tools, opts) {
   }
 
   function syncActive() {
-    actives.forEach(({ btn, name }) => {
-      const on = ed.isActive(name);
+    actives.forEach(({ btn, active }) => {
+      const on = typeof active === 'function' ? !!active(ed) : ed.isActive(active);
       btn.classList.toggle('lry-bubble-on', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    labelUpdaters.forEach(({ span, fn }) => {
+      const txt = fn(ed);
+      if (span.textContent !== txt) span.textContent = txt;
     });
   }
 

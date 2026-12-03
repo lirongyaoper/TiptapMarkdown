@@ -10,6 +10,15 @@ import { Extension } from '@tiptap/core';
 
 const foldKey = new PluginKey('lryHeadingFold');
 
+/** 根据光标位置反查当前所属章节标题的文档位置(最后一个 pos <= selPos 的 heading;无则 -1) */
+export function activeHeadingPos(doc, selPos) {
+  let hit = -1;
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'heading' && pos <= selPos) hit = pos;
+  });
+  return hit;
+}
+
 export const OutlinePanel = Extension.create({
   name: 'lryOutlinePanel',
 
@@ -35,12 +44,16 @@ export const OutlinePanel = Extension.create({
         rows.push({ pos, lv, txt, isFolded });
         sig += pos + ':' + lv + ':' + (isFolded ? '1' : '0') + ':' + txt + '\n';
       });
-      if (!force && sig === lastSig) return;
+      if (!force && sig === lastSig) {
+        syncActiveHeading();
+        return;
+      }
       lastSig = sig;
       list.innerHTML = '';
       rows.forEach(({ pos, lv, txt, isFolded }) => {
         const row = document.createElement('div');
         row.className = 'lry-outline-row lry-outline-l' + lv;
+        row.dataset.pos = String(pos);
         const arrow = document.createElement('button');
         arrow.type = 'button';
         arrow.className = 'lry-outline-arrow' + (isFolded ? ' lry-outline-arrow-folded' : '');
@@ -68,6 +81,26 @@ export const OutlinePanel = Extension.create({
       });
       if (!rows.length) {
         list.innerHTML = '<div class="lry-outline-empty">文档暂无标题(输入 # 空格 创建)</div>';
+      }
+      syncActiveHeading();
+    }
+    let lastActivePos = null;
+    function syncActiveHeading() {
+      if (!editor.storage.__outlinePanelEl) return;
+      const list = editor.storage.__outlinePanelEl.querySelector('.lry-outline-list');
+      if (!list) return;
+      const hit = activeHeadingPos(editor.state.doc, editor.state.selection.from);
+      if (hit === lastActivePos && list.querySelector('.lry-outline-active')) return;
+      lastActivePos = hit;
+      let activeRow = null;
+      list.querySelectorAll('.lry-outline-row').forEach((r) => {
+        const on = hit >= 0 && Number(r.dataset.pos) === hit;
+        r.classList.toggle('lry-outline-active', on);
+        if (on) { r.setAttribute('aria-current', 'location'); activeRow = r; }
+        else r.removeAttribute('aria-current');
+      });
+      if (activeRow && activeRow.scrollIntoView) {
+        try { activeRow.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
       }
     }
     return [

@@ -158,6 +158,20 @@ export function matchItems(groups, filter) {
   return out.sort((a, b) => (b.score - a.score) || (a.order - b.order));
 }
 
+const SLASH_RECENT_KEY = 'lry-editor-slash-recent';
+function loadRecentSlash() {
+  try {
+    const a = JSON.parse(localStorage.getItem(SLASH_RECENT_KEY) || '[]');
+    return Array.isArray(a) ? a.filter((s) => typeof s === 'string').slice(0, 4) : [];
+  } catch (e) { return []; }
+}
+function pushRecentSlash(label) {
+  try {
+    const list = [label].concat(loadRecentSlash().filter((s) => s !== label)).slice(0, 4);
+    localStorage.setItem(SLASH_RECENT_KEY, JSON.stringify(list));
+  } catch (e) { /* ignore */ }
+}
+
 /* 触发条件(纯函数,测试直接断言):文档末尾刚插入的字符是否唤起面板 */
 export function isTrigger({ parentType, parentOffset, oldPos, newPos, oldEmpty }) {
   if (parentType !== 'paragraph' && parentType !== 'heading') return null;
@@ -204,8 +218,7 @@ export function mountSlashMenu(inst) {
     return text;
   };
 
-  const pick = (idx) => {
-    const entry = items[idx];
+  const pickEntry = (entry) => {
     if (!entry || !anchor) return;
     const { $from } = ed.state.selection;
     const trigPos = anchor.pos;
@@ -214,6 +227,7 @@ export function mountSlashMenu(inst) {
        (表情按钮收进了「更多」),新弹层沿斜杠面板的位置落位,而不是钉到页面左上角 */
     rememberPopoverPlace(panel);
     close();
+    pushRecentSlash(entry.it.label);
     /* 先删「触发符 + 过滤词」再执行:转换类动作作用于已清空的段落,不留残字 */
     if (trigPos < to) ed.chain().focus().deleteRange({ from: trigPos, to }).run();
     try { entry.it.run(ed, inst); } catch (e) {
@@ -221,6 +235,7 @@ export function mountSlashMenu(inst) {
       toast('操作失败:' + e.message, 'error');
     }
   };
+  const pick = (idx) => pickEntry(items[idx]);
 
   const mark = () => {
     if (!listEl) return;
@@ -261,7 +276,22 @@ export function mountSlashMenu(inst) {
     items = [];
     panel.textContent = '';
     if (!matched) {
-      /* 无过滤:分组标签页 + 当前组 */
+      /* 无过滤:最近常用快选条 + 分组标签页(支持 ←/→/Tab 切换) + 当前组 */
+      const recentLabels = loadRecentSlash();
+      if (recentLabels.length) {
+        const byLabel = new Map();
+        GROUPS.forEach(([gn, list]) => list.forEach((it) => { if (!byLabel.has(it.label)) byLabel.set(it.label, { it, group: gn }); }));
+        const recEntries = recentLabels.map((lb) => byLabel.get(lb)).filter(Boolean);
+        if (recEntries.length) {
+          const recBar = h('div', { class: 'lry-slash-recent' },
+            h('span', { class: 'lry-slash-recent-lbl' }, '最近'),
+            ...recEntries.map((entry) => h('button', {
+              type: 'button', class: 'lry-slash-chip',
+              onclick: (e) => { e.preventDefault(); pickEntry(entry); }
+            }, entry.it.label)));
+          panel.appendChild(recBar);
+        }
+      }
       const tabs = h('div', { class: 'lry-slash-tabs' });
       GROUPS.forEach(([name], i) => {
         tabs.appendChild(h('button', {
@@ -316,7 +346,8 @@ export function mountSlashMenu(inst) {
     const ch = $from.parent.textBetween(off - 1, off);
     const prev = off >= 2 ? $from.parent.textBetween(off - 2, off - 1) : '';
     const atLineStart = off === 1;
-    const hit = (ch === '/' && (atLineStart || /\s/.test(prev))) || (ch === '+' && atLineStart);
+    /* 中文输入法友好:行首/空白后的全角 ／ 同样唤起面板(不碰顿号 、 避免误触正文) */
+    const hit = ((ch === '/' || ch === '／') && (atLineStart || /\s/.test(prev))) || (ch === '+' && atLineStart);
     if (!hit) return;
     open = true;
     filter = '';
@@ -335,6 +366,16 @@ export function mountSlashMenu(inst) {
     if (!open) return;
     if (e.isComposing || e.keyCode === 229) return; /* 输入法合成期间不拦截 */
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    /* 无过滤词时 ←/→ 或 Tab 切换分组标签,双手不离键盘 */
+    if (!filter && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Tab')) {
+      e.preventDefault();
+      e.stopPropagation();
+      const step = (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) ? -1 : 1;
+      groupIdx = (groupIdx + step + GROUPS.length) % GROUPS.length;
+      activeIdx = 0;
+      draw();
+      return;
+    }
     if (!items.length) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();

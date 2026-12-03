@@ -169,13 +169,21 @@
 .lry-editor .ProseMirror audio { width: 300px; max-width: 100%; }
 .lry-editor .ProseMirror a.insertfile::before { content: '📎 '; }
 
-/* 占位符 */
-.lry-editor .ProseMirror p.is-editor-empty:first-child::before {
+/* 占位符(空文档 + 聚焦空行/空标题,纯装饰不污染 HTML) */
+.lry-editor:not(.lry-readonly) .ProseMirror p.is-editor-empty:first-child::before,
+.lry-editor:not(.lry-readonly) .ProseMirror p.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h1.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h2.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h3.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h4.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h5.is-empty[data-placeholder]::before,
+.lry-editor:not(.lry-readonly) .ProseMirror h6.is-empty[data-placeholder]::before {
   content: attr(data-placeholder);
-  color: #adb2bc;
+  color: #b0b7c3;
   float: left;
   height: 0;
   pointer-events: none;
+  font-weight: 400;
 }
 
 /* ---------- 状态栏 ---------- */
@@ -1286,3 +1294,180 @@ body.lry-diagram-fs-on .lry-popover { z-index: 10080; }
 
 /* ---- 斜杠面板 listbox 语义的可视部分 ---- */
 .lry-slash-list[role="listbox"] .lry-menu-item { width: 100%; }
+
+/* ====================================================================
+ * v1.6.0 排版美学与丝滑写作体验升级
+ * ==================================================================== */
+
+/* ---- 正文排版黄金比例(语雀 / Notion 风格呼吸感) ---- */
+.lry-editor .ProseMirror {
+  line-height: 1.75;
+  color: #24292f;
+  caret-color: #1a66d6;
+}
+.lry-editor .ProseMirror ::selection { background: rgba(26, 102, 214, .16); }
+.lry-editor .ProseMirror h1,
+.lry-editor .ProseMirror h2,
+.lry-editor .ProseMirror h3,
+.lry-editor .ProseMirror h4,
+.lry-editor .ProseMirror h5,
+.lry-editor .ProseMirror h6 {
+  font-weight: 650;
+  line-height: 1.38;
+  color: #1a1f29;
+  letter-spacing: -0.01em;
+  margin: 1.15em 0 0.5em;
+}
+.lry-editor .ProseMirror > h1:first-child,
+.lry-editor .ProseMirror > h2:first-child,
+.lry-editor .ProseMirror > h3:first-child { margin-top: 0.2em; }
+.lry-editor .ProseMirror h1 { padding-bottom: 0.3em; border-bottom: 1px solid #edf0f5; }
+.lry-editor .ProseMirror h2 { padding-bottom: 0.22em; border-bottom: 1px solid #f0f3f7; }
+.lry-editor .ProseMirror hr {
+  border: 0;
+  border-top: 1px solid #e4e8f0;
+  margin: 18px 0;
+}
+.lry-editor .ProseMirror a {
+  color: #1a66d6;
+  text-decoration: underline;
+  text-decoration-color: rgba(26, 102, 214, .35);
+  text-underline-offset: 2px;
+  transition: text-decoration-color .15s;
+}
+.lry-editor .ProseMirror a:hover { text-decoration-color: #1a66d6; }
+.lry-editor .ProseMirror blockquote {
+  border-left: 3.5px solid #cbd5e1;
+  padding: 8px 16px;
+  color: #4b5563;
+  background: #f8fafc;
+  border-radius: 0 6px 6px 0;
+}
+.lry-editor .ProseMirror blockquote > *:last-child { margin-bottom: 0; }
+.lry-editor .ProseMirror :not(pre) > code {
+  padding: 1px 6px;
+  margin: 0 2px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.87em;
+  color: #be123c;
+  background: #f3f5f8;
+  border: 1px solid #e6e9f0;
+  border-radius: 4px;
+}
+.lry-editor .ProseMirror kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  margin: 0 1px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.82em;
+  line-height: 1.4;
+  color: #24292f;
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  box-shadow: inset 0 -1px 0 #d0d7de;
+}
+.lry-editor .ProseMirror mark {
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+.lry-editor .ProseMirror table {
+  border-radius: 6px;
+}
+.lry-editor .ProseMirror table td,
+.lry-editor .ProseMirror table th {
+  border-color: #e2e7ef;
+  padding: 7px 11px;
+  transition: background .12s;
+}
+.lry-editor .ProseMirror table th {
+  background: #f6f8fb;
+  color: #24292f;
+}
+.lry-editor .ProseMirror table tbody tr:hover td {
+  background: rgba(246, 248, 251, .55);
+}
+.lry-editor .ProseMirror ul.lry-task li[data-checked="true"] > div {
+  color: #8a919c;
+  text-decoration: line-through;
+  text-decoration-color: #c3c9d4;
+}
+.lry-editor .ProseMirror blockquote.lry-card > *:last-child,
+.lry-editor .ProseMirror blockquote.lry-alert > *:last-child { margin-bottom: 0; }
+.lry-editor .ProseMirror .lry-status { cursor: pointer; transition: filter .12s; }
+.lry-editor .ProseMirror .lry-status:hover { filter: brightness(0.96); }
+
+/* ---- 划词气泡条 & 上下文条增强(块转换 / 彩点 / 柔和动效) ---- */
+.lry-bubble, .lry-ctxbar {
+  animation: lryPopIn .12s ease-out;
+  backdrop-filter: blur(8px);
+}
+@keyframes lryPopIn {
+  from { opacity: 0; transform: translateY(3px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.lry-bubble-btn.lry-bubble-txt {
+  width: auto;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 4px;
+  white-space: nowrap;
+}
+.lry-ctx-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  flex: none;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .35);
+}
+.lry-turninto-pop { min-width: 158px; }
+
+/* ---- 斜杠面板最近常用快捷条 ---- */
+.lry-slash-recent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 4px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px dashed #eceff4;
+}
+.lry-slash-recent-lbl {
+  font-size: 11px;
+  color: #98a0ad;
+  margin-right: 2px;
+}
+.lry-slash-chip {
+  border: 1px solid #e2e7ef;
+  background: #f7f9fc;
+  color: #333a46;
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.lry-slash-chip:hover {
+  background: #eaf2ff;
+  border-color: #9ec0f5;
+  color: #1a66d6;
+}
+
+/* ---- 大纲当前章节联动高亮 ---- */
+.lry-outline-row {
+  border-left: 2.5px solid transparent;
+  transition: background .12s, border-color .12s;
+}
+.lry-outline-row.lry-outline-active {
+  border-left-color: #1a66d6;
+  background: #f0f6ff;
+}
+.lry-outline-row.lry-outline-active .lry-outline-item {
+  color: #1a66d6;
+  font-weight: 600;
+}

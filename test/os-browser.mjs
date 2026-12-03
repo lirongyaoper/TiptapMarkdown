@@ -94,7 +94,7 @@ try {
     diagramTools: document.querySelectorAll('.lry-editor .lry-diagram-dock-btn').length,
     diagramCanvas: !!(document.querySelector('.lry-editor .lry-diagram') || {}).__lryCanvas
   }));
-  ok(s.version === '1.5.0', 'full: 版本 1.5.0(' + s.version + ')');
+  ok(s.version === '1.6.0', 'full: 版本 1.6.0(' + s.version + ')');
   ok(s.buttons >= 80 && s.hasInst, 'full: 工具栏 ' + s.buttons + ' 钮,实例已建');
   ok(s.adapterGlobals === 'function/function', 'full: 适配器全局入口(setAdapter / createUrlAdapter)');
   ok(s.mermaid, 'third-party 基址推断:mermaid 已从包内 third-party/ 加载');
@@ -554,6 +554,120 @@ try {
   ok(await page.evaluate(() => !document.querySelector('.lry-dialog')), '历史版本:Esc 关闭');
   await page.evaluate(() => { try { Object.keys(localStorage).filter((k) => /^lry-autosave-/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* ignore */ } });
 
+  /* ---- v1.6.0 真实浏览器交互回归 ---- */
+  /* 1. 智能空行 Placeholder */
+  await setDoc('');
+  const phText = await page.evaluate(() => {
+    const p = document.querySelector('.lry-editor .ProseMirror p');
+    return p ? (p.getAttribute('data-placeholder') || '') : '';
+  });
+  ok(/输入正文/.test(phText), 'Placeholder:空文档渲染中文引导提示(' + phText + ')');
+
+  /* 2. 划词工具条「转换块类型」下拉:选中正文 → 转为 H2 → 按钮标签实时更新 */
+  await setDoc('<p>划词转换标题测试</p>');
+  await page.evaluate(() => {
+    const ed = window.__inst.editor;
+    ed.chain().focus().setTextSelection({ from: 1, to: 5 }).run();
+  });
+  await sleep(250);
+  const bbl0 = await page.evaluate(() => {
+    const b = document.querySelector('.lry-bubble');
+    const btn = b && b.querySelector('.lry-bubble-txt');
+    return { vis: !!b && getComputedStyle(b).display !== 'none', text: btn ? btn.textContent.trim() : '' };
+  });
+  ok(bbl0.vis && bbl0.text === '正文 ▾', '划词条:选中正文显示「正文 ▾」(' + JSON.stringify(bbl0) + ')');
+  await clickEl('.lry-bubble .lry-bubble-txt');
+  await sleep(200);
+  await page.evaluate(() => {
+    const item = [...document.querySelectorAll('.lry-turninto-pop .lry-menu-item')].find((b) => /标题 2/.test(b.textContent));
+    if (item) item.click();
+  });
+  await sleep(250);
+  const bbl1 = await page.evaluate(() => ({ html: window.__inst.getContent(), label: (document.querySelector('.lry-bubble .lry-bubble-txt') || {}).textContent || '' }));
+  ok(/^<h2>划词转换标题测试<\/h2>$/.test(bbl1.html) && bbl1.label.trim() === 'H2 ▾', '划词条:一键转换为 H2 且按钮同步为 H2 ▾(' + JSON.stringify(bbl1) + ')');
+
+  /* 3. 高亮块上下文条:点击进入 → 彩点切换「警示」 */
+  await setDoc('<blockquote class="lry-card lry-card-info"><p>需要切色的高亮块</p></blockquote>');
+  await clickEl('.lry-editor .ProseMirror blockquote.lry-card p');
+  await sleep(300);
+  ok(await page.evaluate(() => {
+    const b = document.querySelector('.lry-ctxbar');
+    return !!b && getComputedStyle(b).display !== 'none' && b.querySelectorAll('.lry-ctx-dot').length === 4;
+  }), '高亮块:光标进入浮现 4 彩点上下文条');
+  await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('.lry-ctxbar button')].find((b) => b.textContent.trim() === '警示');
+    if (btn) btn.click();
+  });
+  await sleep(200);
+  ok(await page.evaluate(() => window.__inst.getContent().includes('lry-card-warning')), '高亮块:点击「警示」切换为 lry-card-warning');
+
+  /* 4. 行内状态胶囊上下文条:点击进入 → 切「已完成」 */
+  await setDoc('<p>进度:<span class="lry-status lry-status-info">进行中</span></p>');
+  await clickEl('.lry-editor .ProseMirror .lry-status');
+  await sleep(300);
+  ok(await page.evaluate(() => {
+    const b = document.querySelector('.lry-ctxbar');
+    return !!b && getComputedStyle(b).display !== 'none' && b.querySelectorAll('.lry-ctx-dot').length === 5;
+  }), '状态卡:光标进入浮现 5 态上下文条');
+  await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('.lry-ctxbar button')].find((b) => b.textContent.trim() === '已完成');
+    if (btn) btn.click();
+  });
+  await sleep(200);
+  ok(await page.evaluate(() => window.__inst.getContent().includes('<span class="lry-status lry-status-ok">已完成</span>')), '状态卡:点击「已完成」更新类型与文案');
+
+  /* 5. 成对符号智能包裹(真实按键) + 语雀 :::warning 快捷输入 */
+  await setDoc('<p>wrapme</p>');
+  await page.evaluate(() => window.__inst.editor.chain().focus().setTextSelection({ from: 1, to: 7 }).run());
+  await page.keyboard.press('(');
+  await sleep(150);
+  ok(await page.evaluate(() => window.__inst.getText().trim() === '(wrapme)'), '智能包裹:真实按 ( 包裹为 (wrapme)');
+  await page.keyboard.press('`');
+  await sleep(150);
+  ok(await page.evaluate(() => window.__inst.getContent().includes('(<code>wrapme</code>)')), '智能包裹:继续按 ` 转为行内代码');
+  await setDoc('<p></p>');
+  await page.evaluate(() => window.__inst.editor.chain().focus('start').run());
+  await page.keyboard.type(':::warning ');
+  await sleep(200);
+  ok(await page.evaluate(() => /<blockquote class="lry-card lry-card-warning">/.test(window.__inst.getContent())), '快捷输入:行首 :::warning + 空格 生成语雀警示高亮块');
+
+  /* 6. 斜杠面板 ←/→ 切分组 + 最近常用记录 */
+  await page.evaluate(() => { try { localStorage.removeItem('lry-editor-slash-recent'); } catch (e) { /* ignore */ } });
+  await setDoc('<p></p>');
+  await page.evaluate(() => window.__inst.editor.chain().focus('start').run());
+  await page.keyboard.type('/');
+  await sleep(200);
+  await page.keyboard.press('ArrowRight');
+  await sleep(150);
+  const slashTab = await page.evaluate(() => (document.querySelector('.lry-slash-pop .lry-tab-active') || {}).textContent || '');
+  ok(slashTab === '基础卡片', '斜杠面板:按 ArrowRight 切到「基础卡片」分组(' + slashTab + ')');
+  await page.keyboard.press('Escape');
+  await sleep(100);
+
+  /* 7. 自动排版:盘古中英文加空格(跳过行内代码) */
+  await setDoc('<p>使用Vue3开发2026版与<code>Vue3中文</code></p>');
+  await clickEl('.lry-tool-btn[data-cmd="autotypeset"]');
+  await sleep(200);
+  await clickEl('.lry-autotypeset .lry-btn-primary');
+  await sleep(250);
+  const panguRes = await page.evaluate(() => window.__inst.getContent());
+  ok(panguRes.includes('使用 Vue3 开发 2026 版与<code>Vue3中文</code>'), '自动排版:真实点击执行盘古空格且不碰行内代码(' + panguRes + ')');
+
+  /* 8. 大纲当前章节联动高亮 */
+  await setDoc('<h1>第一章</h1><p>甲</p><h2>第二节</h2><p>乙</p>');
+  await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('.lry-editor .lry-status-btn')].find((b) => b.textContent.trim() === '大纲');
+    if (btn && !btn.classList.contains('lry-status-btn-active')) btn.click();
+    const ed = window.__inst.editor;
+    ed.chain().focus('end').run();
+  });
+  await sleep(250);
+  const activeOl = await page.evaluate(() => {
+    const r = document.querySelector('.lry-outline-row.lry-outline-active .lry-outline-item');
+    return r ? r.textContent.trim() : '';
+  });
+  ok(activeOl === '第二节', '大纲联动:光标移至第二节正文时大纲高亮「第二节」(' + activeOl + ')');
+
   /* ---- 移动端视口 ---- */
   await page.setViewport({ width: 390, height: 800 });
   await page.evaluate(() => window.__inst.setContent('<p>移动端</p><pre class="brush:js;toolbar:false;">const a = 1;</pre>'));
@@ -566,7 +680,7 @@ try {
   await page.goto(base + '/demo/lite.html', { waitUntil: 'networkidle0' });
   await sleep(400);
   const lite = await page.evaluate(() => ({ version: window.LRYEditorLite.VERSION, buttons: document.querySelectorAll('.lry-lite .lry-tool-btn').length, has: !!document.querySelector('.lry-lite') }));
-  ok(lite.version === '1.5.0' && lite.has, 'lite: 版本 1.5.0,已挂载');
+  ok(lite.version === '1.6.0' && lite.has, 'lite: 版本 1.6.0,已挂载');
   ok(lite.buttons === 15, 'lite: 工具栏 15 钮(' + lite.buttons + ')');
 
   ok(pageErrors.length === 0, '全程零 pageerror(' + pageErrors.slice(0, 3).join(' | ') + ')');

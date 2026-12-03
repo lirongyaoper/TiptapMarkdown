@@ -395,17 +395,33 @@ function dropdownItems(kind, inst) {
 function autoTypesetPopover(inst, btn) {
   const opts = typesetOptions(inst);
   const box = h('div', { class: 'lry-autotypeset' });
-  const rows = [['emptyParas', '删除空段落'], ['trimSpaces', '清除行首尾空格'], ['mergeBlank', '合并连续空行'], ['paste', '粘贴时自动应用']];
+  const rows = [
+    ['emptyParas', '删除空段落'],
+    ['trimSpaces', '清除行首尾空格'],
+    ['mergeBlank', '合并连续空行'],
+    ['panguSpace', '中英文与数字自动加空格'],
+    ['cnPunctuation', '中文半角标点规范为全角'],
+    ['centerImages', '图片统一居中显示'],
+    ['paste', '粘贴时自动应用']
+  ];
   rows.forEach(([key, label]) => {
     box.appendChild(h('label', { class: 'lry-check' },
       h('input', { type: 'checkbox', checked: !!opts[key], onchange: (e) => { opts[key] = e.target.checked; } }), label));
   });
-  box.appendChild(h('div', { class: 'lry-tip' }, '代码块内的缩进不受影响'));
+  box.appendChild(h('div', { class: 'lry-tip' }, '代码块、行内代码与链接地址不受影响'));
   box.appendChild(h('div', { class: 'lry-btn-row', style: { marginTop: 8 } },
     h('button', { type: 'button', class: 'lry-btn lry-btn-primary', onclick: () => {
       closePopover();
       const s = applyAutoTypeset(inst);
-      toast(s ? ('排版完成:删空段 ' + s.removed + '、并空行 ' + s.merged + '、清空格 ' + s.trimmed) : '内容已是规范排版,无需调整', s ? 'success' : undefined);
+      if (!s) { toast('内容已是规范排版,无需调整'); return; }
+      const parts = [];
+      if (s.removed) parts.push('删空段 ' + s.removed);
+      if (s.merged) parts.push('并空行 ' + s.merged);
+      if (s.trimmed) parts.push('清空格 ' + s.trimmed);
+      if (s.spaced) parts.push('中英空格 ' + s.spaced);
+      if (s.punct) parts.push('规范标点 ' + s.punct);
+      if (s.centered) parts.push('图居中 ' + s.centered);
+      toast('排版完成:' + (parts.join('、') || '已优化'), 'success');
     } }, '立即执行')));
   popover(btn, box);
 }

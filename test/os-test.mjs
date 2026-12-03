@@ -15,7 +15,7 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const doc = w.document;
 
 ok(!!w.LRYEditor && !!w.LRYEditor.create, 'global create');
-ok(w.LRYEditor.VERSION === '1.5.0', 'version 1.5.0 (got ' + w.LRYEditor.VERSION + ')');
+ok(w.LRYEditor.VERSION === '1.6.0', 'version 1.6.0 (got ' + w.LRYEditor.VERSION + ')');
 const inst = w.LRYEditor.create({ mount: doc.querySelector('#h'), textarea: 't', value: '<p>hello</p><ul class="lry-task"><li class="lry-task-item lry-task-done"><span class="lry-task-check">☑</span><div class="lry-task-body"><p>done</p></div></li></ul>', wordCount: false });
 ok(inst.getContent().includes('hello') && inst.getContent().includes('lry-task-done'), 'contract roundtrip');
 ok(inst.getContent().includes('task-done'), 'task done attr');
@@ -1011,10 +1011,127 @@ const CT = mk('ct', '<p><mark>高亮</mark>与<span style="color:red"></span>文
 ok(CT.getContent() === '<p><mark style="background-color: rgb(255, 255, 0);">高亮</mark>与文字</p><h2><span style="color: blue;">标题</span></h2>', '解析:<mark> 不重复包裹、空 span 不输出、标题不输出 miscstyle(' + CT.getContent() + ')');
 CT.destroy();
 
+/* ====================================================================
+ * v1.6.0 专项测试:高亮块/状态卡上下文条、成对符号包裹、盘古自动排版、
+ * 智能中文标点、图片居中、大纲当前章节高亮、划词块类型标签、Placeholder
+ * ==================================================================== */
+
+/* 1. 高亮块上下文条(lry-card & lry-alert 识别、切换、优先级低于链接/表格) */
+const CO = mk('co', '<blockquote class="lry-card lry-card-info"><p>提示正文与<a href="https://example.com">链接</a></p></blockquote><blockquote class="lry-alert lry-alert-warning"><p>旧提示</p></blockquote>');
+CO.editor.chain().setTextSelection(3).run();
+let ctxCo = I.resolveContext(CO.editor);
+ok(ctxCo && ctxCo.type === 'callout' && ctxCo.kind === 'info' && !ctxCo.isAlert, '高亮块:光标在 lry-card-info 内命中 callout 上下文条');
+const coTools = I.contextTools(CO, ctxCo);
+ok(['信息', '成功', '警示', '危险', '还原正文'].every((lb) => coTools.some((t) => t && t.label === lb)), '高亮块:上下文条包含四色切换与还原正文');
+I.setCalloutType(CO.editor, ctxCo.pos, 'danger');
+ok(CO.getContent().includes('class="lry-card lry-card-danger"'), '高亮块:切换为 danger 符合契约');
+I.setCalloutType(CO.editor, ctxCo.pos, null);
+ok(CO.getContent().startsWith('<blockquote><p>提示正文'), '高亮块:转为普通引用清除 lry-card 类');
+CO.editor.commands.undo();
+CO.editor.commands.undo();
+ok(CO.getContent().includes('class="lry-card lry-card-info"'), '高亮块:撤销回到 info');
+/* 链接在高亮块内优先命中 link 上下文条 */
+let linkInsidePos = -1;
+CO.editor.state.doc.descendants((n, p) => { if (linkInsidePos < 0 && n.isText && n.text === '链接') linkInsidePos = p + 1; });
+CO.editor.chain().setTextSelection(linkInsidePos).run();
+ok(I.resolveContext(CO.editor)?.type === 'link', '高亮块:内部链接优先命中 link 上下文条');
+/* 旧 lry-alert-warning 也能识别 */
+let alertPos = -1;
+CO.editor.state.doc.descendants((n, p) => { if (n.type.name === 'blockquote' && /lry-alert-warning/.test(n.attrs.cls || '')) alertPos = p + 2; });
+CO.editor.chain().setTextSelection(alertPos).run();
+const ctxAl = I.resolveContext(CO.editor);
+ok(ctxAl && ctxAl.type === 'callout' && ctxAl.kind === 'warning' && ctxAl.isAlert, '提示块:lry-alert-warning 同样命中 callout 上下文条');
+CO.destroy();
+
+/* 2. 行内状态胶囊上下文条(五态切换:默认词自动更新、自定义文案保留) */
+const ST = mk('st', '<p>状态:<span class="lry-status lry-status-info">进行中</span> 和 <span class="lry-status lry-status-warn">灰度验证</span></p>');
+let stPos1 = -1, stPos2 = -1;
+ST.editor.state.doc.descendants((n, p) => {
+  if (n.type.name === 'lryStatus') {
+    if (stPos1 < 0) stPos1 = p;
+    else stPos2 = p;
+  }
+});
+ST.editor.chain().setTextSelection(stPos1 + 2).run();
+const ctxSt1 = I.resolveContext(ST.editor);
+ok(ctxSt1 && ctxSt1.type === 'status' && ctxSt1.statusType === 'info', '状态卡:光标在内命中 status 上下文条');
+I.setStatusType(ST.editor, stPos1, 'ok');
+ok(ST.getContent().includes('<span class="lry-status lry-status-ok">已完成</span>'), '状态卡:默认文案切色时同步更新为对应状态词');
+/* 自定义文案切色保留原词 */
+ST.editor.state.doc.descendants((n, p) => { if (n.type.name === 'lryStatus' && n.textContent === '灰度验证') stPos2 = p; });
+I.setStatusType(ST.editor, stPos2, 'err');
+ok(ST.getContent().includes('<span class="lry-status lry-status-err">灰度验证</span>'), '状态卡:自定义文案切色保留原词');
+ST.destroy();
+
+/* 3. 成对符号智能包裹(反引号切行内代码、中英文括弧/引号包裹、代码块内不触发、一步撤销) */
+const SW = mk('sw', '<p>hello world</p><pre class="brush:js;toolbar:false;">const x = 1;</pre>');
+SW.editor.chain().setTextSelection({ from: 1, to: 6 }).run();
+let swTr = I.wrapSelectionWithPair(SW.editor.state, '（');
+ok(!!swTr, '智能包裹:选中文字按（返回事务');
+SW.editor.view.dispatch(swTr);
+ok(SW.editor.getText().startsWith('（hello） world') && SW.editor.state.selection.from === 2 && SW.editor.state.selection.to === 7, '智能包裹:包裹为（hello）且选区保持在内');
+SW.editor.commands.undo();
+ok(SW.editor.getText().startsWith('hello world'), '智能包裹:一步撤销完整还原');
+SW.editor.chain().setTextSelection({ from: 1, to: 6 }).run();
+swTr = I.wrapSelectionWithPair(SW.editor.state, '`');
+SW.editor.view.dispatch(swTr);
+ok(SW.getContent().includes('<code>hello</code>'), '智能包裹:选中文字按 ` 转为行内代码');
+/* 再次按 ` 取消行内代码 */
+SW.editor.chain().setTextSelection({ from: 1, to: 6 }).run();
+SW.editor.view.dispatch(I.wrapSelectionWithPair(SW.editor.state, '`'));
+ok(!SW.getContent().includes('<code>hello</code>'), '智能包裹:对已是行内代码的选区再按 ` 取消');
+/* 代码块内不触发 */
+let cbPos = -1;
+SW.editor.state.doc.descendants((n, p) => { if (n.type.name === 'codeBlock') cbPos = p; });
+SW.editor.chain().setTextSelection({ from: cbPos + 1, to: cbPos + 6 }).run();
+ok(I.wrapSelectionWithPair(SW.editor.state, '(') === null && I.wrapSelectionWithPair(SW.editor.state, '`') === null, '智能包裹:代码块内不拦截');
+SW.destroy();
+
+/* 4. 盘古自动排版 + 智能中文标点 + 图片一键居中(保护代码与链接 URL,一步撤销) */
+ok(I.panguText('使用Vue3开发2026新版,提速50%以上') === '使用 Vue3 开发 2026 新版,提速 50% 以上', '盘古空格:中英数与百分比自动加空格');
+ok(I.fixCnPunctuation('你好,世界!这是测试(中文),版本3.14与https://a.cn') === '你好，世界！这是测试（中文），版本3.14与https://a.cn', '智能标点:中文半角标点与含中文括号转全角,不碰小数与 URL');
+const AT2 = mk('at2', '<p>使用<strong>Vue3</strong>开发2026版,见<code>Vue3中文</code>与<a href="https://a.com">https://a.com</a></p><p><img src="https://example.com/1.png" alt="图"></p><pre class="brush:js;toolbar:false;">const a="中文123";</pre>');
+const at2Tr = AT2.editor.state.tr;
+const at2Stat = I.typesetDoc(at2Tr, { panguSpace: true, cnPunctuation: true, centerImages: true });
+AT2.editor.view.dispatch(at2Tr);
+const at2Html = AT2.getContent();
+ok(at2Stat && at2Stat.spaced >= 3 && at2Stat.punct >= 1 && at2Stat.centered === 1, '自动排版 v1.6.0:返回空格/标点/居中统计');
+ok(at2Html.includes('使用 <strong>Vue3</strong> 开发 2026 版，见<code>Vue3中文</code>') && at2Html.includes('https://a.com</a>'), '自动排版:跨格式加空格、规范中文逗号、保护行内代码与链接 URL');
+ok(at2Html.includes('const a="中文123";'), '自动排版:代码块原封不动');
+ok(/display:\s*block;\s*margin-left:\s*auto;\s*margin-right:\s*auto/.test(at2Html), '自动排版:图片一键居中');
+AT2.editor.commands.undo();
+ok(AT2.getContent().includes('使用<strong>Vue3</strong>开发2026版,'), '自动排版:全套改动一步撤销');
+AT2.destroy();
+
+/* 5. 大纲当前章节联动(activeHeadingPos) & 划词块类型标签(currentBlockLabel) & Placeholder */
+const AH = mk('ah', '<p>前言</p><h1>第一章</h1><p>内容一</p><h2>第二节</h2><p>内容二</p>');
+let h1Pos = -1, h2Pos = -1, p2Pos = -1;
+AH.editor.state.doc.descendants((n, p) => {
+  if (n.type.name === 'heading' && n.attrs.level === 1) h1Pos = p;
+  if (n.type.name === 'heading' && n.attrs.level === 2) h2Pos = p;
+  if (n.type.name === 'paragraph' && n.textContent === '内容二') p2Pos = p + 1;
+});
+ok(I.activeHeadingPos(AH.editor.state.doc, 2) === -1, '大纲联动:首标题前返回 -1');
+ok(I.activeHeadingPos(AH.editor.state.doc, h1Pos + 1) === h1Pos, '大纲联动:光标在 H1 内返回 H1 位置');
+ok(I.activeHeadingPos(AH.editor.state.doc, p2Pos) === h2Pos, '大纲联动:光标在第二节正文内返回 H2 位置');
+AH.editor.chain().setTextSelection(h2Pos + 1).run();
+ok(I.currentBlockLabel(AH.editor) === 'H2 ▾', '划词块标签:H2 处显示 H2 ▾');
+AH.editor.chain().setTextSelection(p2Pos).run();
+ok(I.currentBlockLabel(AH.editor) === '正文 ▾', '划词块标签:正文处显示 正文 ▾');
+AH.destroy();
+
+const PH1 = mk('ph1', '');
+ok(!!PH1.wrapper.querySelector('.ProseMirror p.is-editor-empty[data-placeholder]'), 'Placeholder:空文档默认显示引导提示');
+PH1.destroy();
+const PH2 = mk('ph2', '', { placeholder: false });
+const ph2El = PH2.wrapper.querySelector('.ProseMirror p[data-placeholder]');
+ok(!ph2El || !ph2El.getAttribute('data-placeholder'), 'Placeholder:placeholder:false 时不显示提示');
+PH2.destroy();
+
 /* ---------- lry-editor-lite(留言/评论简约版,独立 IIFE bundle) ---------- */
 [...w.LRYEditor.instances.values()].forEach((x) => { try { x.destroy(); } catch (e) { /* ignore */ } });
 w.eval(fs.readFileSync(new URL('../dist/lry-editor-lite.js', import.meta.url), 'utf8'));
-ok(!!w.LRYEditorLite && w.LRYEditorLite.VERSION === '1.5.0', 'lite: global create / version 1.5.0');
+ok(!!w.LRYEditorLite && w.LRYEditorLite.VERSION === '1.6.0', 'lite: global create / version 1.6.0');
 const div = doc.createElement('div');
 div.id = 'lite_host';
 doc.body.appendChild(div);

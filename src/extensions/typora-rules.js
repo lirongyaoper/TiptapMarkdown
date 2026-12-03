@@ -7,10 +7,51 @@
  * 其余(# ** * ` ~ - 1. > ---)由 StarterKit/官方扩展自带。
  */
 import { Extension } from '@tiptap/core';
-import { NodeSelection } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { STARTER } from '../diagram/kind.js';
 import { focusDiagramAt } from '../ui/mermaid-view.js';
 import { normalizeHref } from '../ui/dialogs.js';
+
+/* 选中文字成对符号智能包裹(v1.6.0,Typora / VS Code / Notion 手感):
+   选中内容后敲左括弧/引号直接包裹选中文本并保持选区;敲反引号直接切行内代码。
+   单事务一步撤销,代码块内与输入法合成期间不触发 */
+export const WRAP_PAIRS = {
+  '(': ['(', ')'],
+  '（': ['（', '）'],
+  '[': ['[', ']'],
+  '【': ['【', '】'],
+  '"': ['"', '"'],
+  '“': ['“', '”'],
+  '「': ['「', '」'],
+  '《': ['《', '》']
+};
+
+export function wrapSelectionWithPair(state, key) {
+  const { selection } = state;
+  if (selection.empty || !(selection instanceof TextSelection)) return null;
+  const { $from, $to, from, to } = selection;
+  if ($from.parent !== $to.parent || !$from.parent.isTextblock) return null;
+  if ($from.parent.type.spec.code === true) return null;
+  if (key === '`') {
+    const codeMark = state.schema.marks.code;
+    if (!codeMark) return null;
+    const has = state.doc.rangeHasMark(from, to, codeMark);
+    const tr = state.tr;
+    if (has) tr.removeMark(from, to, codeMark);
+    else tr.addMark(from, to, codeMark.create());
+    return tr;
+  }
+  const pair = WRAP_PAIRS[key];
+  if (!pair) return null;
+  const [left, right] = pair;
+  const tr = state.tr;
+  tr.insertText(right, to);
+  tr.insertText(left, from);
+  tr.setSelection(TextSelection.create(tr.doc, from + left.length, to + left.length));
+  return tr;
+}
+
+const wrapKey = new PluginKey('lrySmartWrap');
 
 function isSafeImgSrc(raw) {
   const s = String(raw || '').trim();
@@ -39,6 +80,24 @@ export const TyporaRules = Extension.create({
       'Mod-Alt-6': () => this.editor.commands.toggleHeading({ level: 6 }),
       'Mod-\\': () => this.editor.commands.unsetAllMarks()
     };
+  },
+
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: wrapKey,
+      props: {
+        handleKeyDown(view, event) {
+          if (event.isComposing || event.keyCode === 229) return false;
+          if (event.ctrlKey || event.metaKey || event.altKey) return false;
+          if (event.key !== '`' && !WRAP_PAIRS[event.key]) return false;
+          const tr = wrapSelectionWithPair(view.state, event.key);
+          if (!tr) return false;
+          event.preventDefault();
+          view.dispatch(tr);
+          return true;
+        }
+      }
+    })];
   },
 
   addInputRules() {
@@ -203,6 +262,96 @@ export const TyporaRules = Extension.create({
             + '<tbody><tr><td> </td><td> </td></tr></tbody></table><p></p>';
           /* 命令自建事务替换区间;返回 true 后 inputRule 对未修改的 tr 再 dispatch 是无害空事务 */
           chain().focus().insertContentAt({ from: range.from, to: range.to }, html).run();
+          return true;
+        }
+      },
+      /* 语雀快捷块(v1.6.0):行首 :::info/success/warning/danger + 空格 → 语雀高亮块 */
+      {
+        find: /^:::(info|success|warning|danger)\s$/,
+        handler({ state, range, match }) {
+          const $from = state.doc.resolve(range.from);
+          if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) return false;
+          const bqType = state.schema.nodes.blockquote;
+          const pType = state.schema.nodes.paragraph;
+          if (!bqType || !pType) return false;
+          const card = bqType.create({ cls: 'lry-card lry-card-' + match[1] }, pType.create());
+          const at = $from.before(1);
+          const { tr } = state;
+          tr.replaceWith(at, at + $from.parent.nodeSize, card);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(at + 2)));
+          return true;
+        }
+      },
+      /* 行首 :::fold + 空格 → 折叠块 */
+      {
+        find: /^:::fold\s$/,
+        handler({ state, range }) {
+          const $from = state.doc.resolve(range.from);
+          if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) return false;
+          const { lryFold, lryFoldHead, lryFoldBody, paragraph } = state.schema.nodes;
+          if (!lryFold || !lryFoldHead || !lryFoldBody) return false;
+          const node = lryFold.create({ open: true }, [
+            lryFoldHead.create(null, state.schema.text('折叠标题')),
+            lryFoldBody.create(null, paragraph.create())
+          ]);
+          const at = $from.before(1);
+          const { tr } = state;
+          tr.replaceWith(at, at + $from.parent.nodeSize, node);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(at + 2)));
+          return true;
+        }
+      },
+      /* 行首 :::tabs + 空格 → 选项卡 */
+      {
+        find: /^:::tabs\s$/,
+        handler({ state, range }) {
+          const $from = state.doc.resolve(range.from);
+          if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) return false;
+          const { lryTabs, lryTabsNav, lryTab, lryTabpane, paragraph } = state.schema.nodes;
+          if (!lryTabs || !lryTabsNav || !lryTab || !lryTabpane) return false;
+          const node = lryTabs.create(null, [
+            lryTabsNav.create(null, [
+              lryTab.create({ active: true }, state.schema.text('标签 1')),
+              lryTab.create({ active: false }, state.schema.text('标签 2'))
+            ]),
+            lryTabpane.create({ active: true }, paragraph.create()),
+            lryTabpane.create({ active: false }, paragraph.create())
+          ]);
+          const at = $from.before(1);
+          const { tr } = state;
+          tr.replaceWith(at, at + $from.parent.nodeSize, node);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(at + node.firstChild.nodeSize + 2)));
+          return true;
+        }
+      },
+      /* 全角 》 + 空格 → 引用块(中文输入法友好) */
+      {
+        find: /^》\s$/,
+        handler({ state, range }) {
+          const $from = state.doc.resolve(range.from);
+          if ($from.depth !== 1 || $from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) return false;
+          const bqType = state.schema.nodes.blockquote;
+          const pType = state.schema.nodes.paragraph;
+          if (!bqType || !pType) return false;
+          const at = $from.before(1);
+          const { tr } = state;
+          tr.replaceWith(at, at + $from.parent.nodeSize, bqType.create(null, pType.create()));
+          tr.setSelection(TextSelection.near(tr.doc.resolve(at + 2)));
+          return true;
+        }
+      },
+      /* 矢量箭头快捷输入(带尾空格触发,避免误伤 $obj->prop / 代码表达式;行内代码内不触发) */
+      {
+        find: /(?:^|\s)(->|<-|=>)\s$/,
+        handler({ state, range, match }) {
+          const $from = state.doc.resolve(range.to);
+          if ($from.parent.type.spec.code === true) return false;
+          if ($from.marks().some((m) => m.type.name === 'code')) return false;
+          const arrows = { '->': '→', '<-': '←', '=>': '⇒' };
+          const sym = arrows[match[1]];
+          if (!sym) return false;
+          const lead = /^\s/.test(match[0]) ? 1 : 0;
+          state.tr.insertText(sym + ' ', range.from + lead, range.to);
           return true;
         }
       }

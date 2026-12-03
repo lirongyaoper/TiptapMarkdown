@@ -13,9 +13,10 @@ An open-source multi-document rich text editor — Tiptap core, Yuque-style expe
 - **Local history**: keeps the last 5 snapshots (one per ≥ 200 characters changed or every 10 minutes); preview / restore / delete from the status bar
 - **Next-line preview**: when the document ends with a code block, table or diagram, a waiting line with an always-visible "+" appears below it — click and keep writing; leaving a code block is always possible (Enter on an empty line / `Esc` / `↓`)
 - **Row-handle "+" menu**: 37 block operations (H1-H6 / callouts / quote / lists / tasks / code / fold / tabs / bookmark / footnote / diagrams / formulas / block moves…)
-- **Slash menu**: type `/` on an empty line, 54 cards in 6 groups
-- **Context toolbars**: a toolbar appears above the link under the caret / a selected image, bookmark card or formula / inside a table, tabs or footnote; table columns are drag-resizable
-- **Selection toolbar**: a format bar pops up above selected text
+- **Slash menu**: type `/` or full-width `／` on an empty line (54 cards in 6 groups), with `←/→/Tab` group switching and a recent-items bar
+- **Context toolbars**: appears for links, callouts (4-color switch), inline status pills (5-state switch), images, bookmark cards, formulas, tables (drag-resizable columns), tabs and footnotes
+- **Selection toolbar**: floats above selected text with a "Turn into" block switcher dropdown and direct AI panel entry
+- **Silky typing & auto-typesetting**: smart empty-line placeholder, smart pair wrapping on selection (`` ` ``, `(`, `[`, `"`, CJK brackets), Yuque shortcuts (`:::info`, `:::fold`, `:::tabs`, arrows), Pangu CJK-Latin spacing / Chinese punctuation normalization, and live active-heading outline highlight
 - **AI panel**: translate / continue / summarize / polish / outline / flowchart / mindmap (via adapter to any model)
 - **Toolbar**: 91 buttons; full display on desktop, 3-row adaptive with "more" on mobile
 - **Auto outline & heading fold, autosave, format painter, floating find & replace, fullscreen, export (Markdown / HTML / Word / plain text), multi-theme code highlighting**; dialogs and toolbar carry `role` / `aria-*` and are keyboard operable

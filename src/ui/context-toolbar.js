@@ -64,6 +64,74 @@ function tablePosOf($from) {
   return null;
 }
 
+/* 语雀高亮块(lry-card-*)与 GitHub 提示块(lry-alert-*)的识别与切换(v1.6.0) */
+export const CALLOUT_TYPES = [
+  { key: 'info', label: '信息', color: '#0969DA' },
+  { key: 'success', label: '成功', color: '#1A7F37' },
+  { key: 'warning', label: '警示', color: '#BF8700' },
+  { key: 'danger', label: '危险', color: '#CF222E' }
+];
+const ALERT_TO_CARD = { note: 'info', tip: 'success', important: 'info', warning: 'warning', caution: 'danger' };
+
+export function findCalloutAt($from) {
+  if (!$from) return null;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.name !== 'blockquote') continue;
+    const cls = (n.attrs && n.attrs.cls) || '';
+    const cm = /\blry-card-(info|success|warning|danger)\b/.exec(cls);
+    if (cm) return { pos: $from.before(d), cls, kind: cm[1], isAlert: false };
+    const am = /\blry-alert-(note|tip|important|warning|caution)\b/.exec(cls);
+    if (am) return { pos: $from.before(d), cls, kind: ALERT_TO_CARD[am[1]] || 'info', isAlert: true };
+  }
+  return null;
+}
+
+export function setCalloutType(ed, pos, kind) {
+  const node = ed.state.doc.nodeAt(pos);
+  if (!node || node.type.name !== 'blockquote') return false;
+  const cls = kind ? ('lry-card lry-card-' + kind) : null;
+  ed.view.dispatch(ed.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, cls }));
+  return true;
+}
+
+/* 行内状态胶囊(span.lry-status-*)的识别与 5 态切换(v1.6.0) */
+export const STATUS_PRESETS = [
+  { key: 'info', label: '进行中', color: '#1a66d6' },
+  { key: 'ok', label: '已完成', color: '#1ab394' },
+  { key: 'warn', label: '待办', color: '#d46b08' },
+  { key: 'err', label: '失败', color: '#cf1322' },
+  { key: 'done', label: '已归档', color: '#6b7280' }
+];
+const STATUS_DEFAULT_LABELS = new Set(STATUS_PRESETS.map((s) => s.label));
+
+export function findStatusAt($from) {
+  if (!$from) return null;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.name === 'lryStatus') {
+      return { pos: $from.before(d), type: (n.attrs && n.attrs.type) || 'info', text: n.textContent || '' };
+    }
+  }
+  return null;
+}
+
+export function setStatusType(ed, pos, newType) {
+  const preset = STATUS_PRESETS.find((s) => s.key === newType);
+  if (!preset) return false;
+  const node = ed.state.doc.nodeAt(pos);
+  if (!node || node.type.name !== 'lryStatus') return false;
+  const tr = ed.state.tr;
+  tr.setNodeMarkup(pos, undefined, { ...node.attrs, type: preset.key });
+  /* 若文字仍是五个内置默认词之一,切色时同步更新文案;用户自定义过文案则原样保留 */
+  const curText = (node.textContent || '').trim();
+  if (!curText || STATUS_DEFAULT_LABELS.has(curText)) {
+    tr.insertText(preset.label, pos + 1, pos + 1 + node.content.size);
+  }
+  ed.view.dispatch(tr);
+  return true;
+}
+
 /* 节点的 DOM 外壳 → 文档位置(双击图片/公式时反查) */
 function posOfNodeDom(ed, el) {
   let pos = null;
@@ -71,7 +139,7 @@ function posOfNodeDom(ed, el) {
   return pos;
 }
 
-/** 返回 { type:'image'|'math'|'bookmark'|'footnote'|'link'|'table'|'tabs', ...锚点信息 } 或 null */
+/** 返回 { type:'image'|'math'|'bookmark'|'footnote'|'link'|'status'|'table'|'tabs'|'callout', ...锚点信息 } 或 null */
 export function resolveContext(ed) {
   const { selection } = ed.state;
   if (selection instanceof NodeSelection) {
@@ -87,6 +155,8 @@ export function resolveContext(ed) {
     if (fn) return { type: 'footnote', kind: fn.kind, n: fn.n, pos: fn.pos };
     const seg = linkSegmentAt(selection.$from);
     if (seg) return { type: 'link', from: seg.from, to: seg.to, href: seg.href };
+    const st = findStatusAt(selection.$from);
+    if (st) return { type: 'status', pos: st.pos, statusType: st.type };
   }
   const tp = tablePosOf(selection.$from);
   if (tp !== null && (selection instanceof CellSelection || selection.empty)) {
@@ -95,6 +165,8 @@ export function resolveContext(ed) {
   if (selection.empty) {
     const tabs = findTabsAt(selection.$from);
     if (tabs) return { type: 'tabs', pos: tabs.pos, active: tabs.active, count: tabs.count };
+    const callout = findCalloutAt(selection.$from);
+    if (callout) return { type: 'callout', pos: callout.pos, kind: callout.kind, isAlert: callout.isAlert };
   }
   return null;
 }
@@ -386,6 +458,64 @@ function anchorRect(ed, ctx) {
   } catch (e) { return null; }
 }
 
+function calloutTools(inst, ctx) {
+  const ed = inst.editor;
+  const cur = () => findCalloutAt(ed.state.selection.$from) || ctx;
+  return [
+    ...CALLOUT_TYPES.map((t) => ({
+      dot: t.color,
+      label: t.label,
+      title: '切换高亮块样式:' + t.label,
+      active: () => { const c = cur(); return !!(c && !c.isAlert && c.kind === t.key); },
+      run: () => { const c = cur(); if (c) setCalloutType(ed, c.pos, t.key); }
+    })),
+    '|',
+    {
+      icon: 'blockquote', title: '转为普通引用',
+      run: () => { const c = cur(); if (c) setCalloutType(ed, c.pos, null); }
+    },
+    {
+      label: '还原正文', title: '取消高亮块外壳,保留内部文字',
+      run: () => ed.chain().focus().lift('blockquote').run()
+    },
+    {
+      icon: 'trash', title: '删除高亮块',
+      run: () => {
+        const c = cur();
+        if (!c) return;
+        const n = ed.state.doc.nodeAt(c.pos);
+        if (!n) return;
+        ed.view.dispatch(ed.state.tr.delete(c.pos, c.pos + n.nodeSize));
+      }
+    }
+  ];
+}
+
+function statusTools(inst, ctx) {
+  const ed = inst.editor;
+  const cur = () => findStatusAt(ed.state.selection.$from) || ctx;
+  return [
+    ...STATUS_PRESETS.map((s) => ({
+      dot: s.color,
+      label: s.label,
+      title: '切换状态:' + s.label,
+      active: () => { const c = cur(); return !!(c && (c.type || c.statusType) === s.key); },
+      run: () => { const c = cur(); if (c) setStatusType(ed, c.pos, s.key); }
+    })),
+    '|',
+    {
+      icon: 'trash', title: '删除状态卡',
+      run: () => {
+        const c = cur();
+        if (!c) return;
+        const n = ed.state.doc.nodeAt(c.pos);
+        if (!n) return;
+        ed.view.dispatch(ed.state.tr.delete(c.pos, c.pos + n.nodeSize));
+      }
+    }
+  ];
+}
+
 /** 按上下文取按钮组(工具条渲染与回归测试共用) */
 export function contextTools(inst, ctx) {
   if (ctx.type === 'image') return imageTools(inst);
@@ -394,6 +524,8 @@ export function contextTools(inst, ctx) {
   if (ctx.type === 'tabs') return tabsTools(inst, ctx);
   if (ctx.type === 'footnote') return footnoteTools(inst, ctx);
   if (ctx.type === 'link') return linkTools(inst, ctx);
+  if (ctx.type === 'status') return statusTools(inst, ctx);
+  if (ctx.type === 'callout') return calloutTools(inst, ctx);
   return tableTools(inst);
 }
 
@@ -424,6 +556,8 @@ export function mountContextToolbar(inst) {
     if (ctx.type === 'link' || ctx.type === 'bookmark') return ctx.type + ':' + (ctx.href || '');
     if (ctx.type === 'tabs') return 'tabs:' + ctx.pos + ':' + ctx.active + ':' + ctx.count;
     if (ctx.type === 'footnote') return 'fn:' + ctx.kind + ':' + ctx.n;
+    if (ctx.type === 'callout') return 'callout:' + ctx.pos + ':' + ctx.kind + ':' + (ctx.isAlert ? 1 : 0);
+    if (ctx.type === 'status') return 'status:' + ctx.pos + ':' + ctx.statusType;
     return ctx.type;
   };
 
@@ -452,7 +586,10 @@ export function mountContextToolbar(inst) {
             e.preventDefault();
             try { t.run(ed, inst, btn); } catch (err) { console.error('[lry-editor] 上下文工具条命令异常', err); toast('操作失败:' + err.message, 'error'); }
           }
-        }, t.icon ? h('span', { class: 'lry-bubble-icon', html: ICONS[t.icon] || '' }) : null, t.label ? h('span', null, t.label) : null);
+        },
+        t.dot ? h('span', { class: 'lry-ctx-dot', style: { background: t.dot } }) : null,
+        t.icon ? h('span', { class: 'lry-bubble-icon', html: ICONS[t.icon] || '' }) : null,
+        t.label ? h('span', null, t.label) : null);
       }
       t._btn = btn;
       bar.appendChild(btn);

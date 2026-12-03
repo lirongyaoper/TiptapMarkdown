@@ -22,7 +22,7 @@ import Superscript from '@tiptap/extension-superscript';
 
 import { FontBorder, LryMark, Kbd, LegacyStyle } from './extensions/marks.js';
 import { LryStrike } from './extensions/strike.js';
-import { TyporaRules } from './extensions/typora-rules.js';
+import { TyporaRules, wrapSelectionWithPair, WRAP_PAIRS } from './extensions/typora-rules.js';
 import { LryMermaid, LryFold, LryFoldHead, LryFoldBody, LryCols, LryCol, LryStatus, LryFileCard } from './extensions/yuque-nodes.js';
 import { LryTaskList, LryTaskItem } from './extensions/task-list.js';
 import { RowHandle, moveTopBlock, duplicateTopBlock, topBlockIndexAt } from './ui/row-handle.js';
@@ -49,18 +49,18 @@ import { DIALOGS } from './ui/dialogs.js';
 import { mountBubbleMenu } from './ui/bubble.js';
 import { openColorPanel } from './ui/color.js';
 import { uploadFile, isImageFile } from './upload.js';
-import { toast, popover } from './ui/dom.js';
+import { toast, popover, closePopover, h } from './ui/dom.js';
 import { mountMarkdownMode } from './md/mode.js';
 import { mountSlashMenu } from './md/slash-menu.js';
-import { OutlinePanel, mountOutlinePanel } from './ui/outline.js';
+import { OutlinePanel, mountOutlinePanel, activeHeadingPos } from './ui/outline.js';
 import { mountAutosave } from './ui/autosave.js';
 import { handleMarkdownPaste, handlePasteEnhance, handleCodeBlockPaste, importMarkdownFile, trackModifiers } from './md/paste.js';
 import { mountAiPanel } from './ai/panel.js';
-import { mountContextToolbar, resolveContext, contextTools } from './ui/context-toolbar.js';
+import { mountContextToolbar, resolveContext, contextTools, findCalloutAt, findStatusAt, setCalloutType, setStatusType, CALLOUT_TYPES, STATUS_PRESETS } from './ui/context-toolbar.js';
 import { openBookmarkDialog, openRenameTabDialog, fetchBookmarkMeta } from './ui/block-dialogs.js';
 import { mountFindReplace, collectMatches } from './ui/find-replace.js';
 import { renderStatsPanel, computeStats, buildDocument, absoluteUrls } from './ui/exporters.js';
-import { typesetDoc } from './ui/autotypeset.js';
+import { typesetDoc, panguText, fixCnPunctuation } from './ui/autotypeset.js';
 import { indentCode } from './extensions/contract-nodes.js';
 import { setCellBackground, cellBackgroundAt } from './ui/table-ops.js';
 import { normalizeHref } from './ui/dialogs.js';
@@ -92,7 +92,7 @@ import { svgForExport, isSvgImageTextUnsafe } from './diagram/export.js';
 import { TOOL_ICON, TOOLS } from './diagram/canvas-tools.js';
 import './styles/lry-editor.css';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 
 function pickEl(target, doc) {
   if (!target) return null;
@@ -144,7 +144,19 @@ function buildExtensions(options) {
     LryTableResize,
     /* 功能 */
     CharacterCount.configure({ limit: options.maximumWords || null }),
-    Placeholder.configure({ placeholder: options.placeholder || '' })
+    Placeholder.configure({
+      showOnlyCurrent: true,
+      includeChildren: false,
+      placeholder: ({ node, editor }) => {
+        if (options.readonly === true || options.placeholder === false) return '';
+        if (node.type.name === 'heading') return '标题 ' + (node.attrs.level || 1);
+        if (node.type.name === 'paragraph') {
+          if (editor.isEmpty) return options.placeholder || '输入正文，或键入 "/" 插入内容…';
+          return '输入 "/" 快速插入';
+        }
+        return '';
+      }
+    })
   ];
 }
 
@@ -320,12 +332,12 @@ function wirePasteAndDrop(inst) {
         }
       }
       /* 富文本粘贴中的 data:URI 图片延迟转存:上传期间文档可能已变,按原 data: 地址重新定位
-         (旧实现比对节点对象身份,期间任何一次改动都会让替换落空) */
+         (旧实现比对节点对象身份,期间任何一次改动都会让替换落空);同一 dataSrc 去重避免重复上传 */
       setTimeout(() => {
         if (ed.isDestroyed) return;
-        const pending = [];
+        const pending = new Set();
         ed.state.doc.descendants((node) => {
-          if (node.type.name === 'image' && node.attrs.src && node.attrs.src.startsWith('data:')) pending.push(node.attrs.src);
+          if (node.type.name === 'image' && node.attrs.src && node.attrs.src.startsWith('data:')) pending.add(node.attrs.src);
         });
         pending.forEach((dataSrc) => {
           (async () => {
@@ -375,8 +387,58 @@ function wirePasteAndDrop(inst) {
   });
 }
 
-/* 划词浮动工具条按钮集(2026-11-21 现代编辑器增强,full 版) */
+/* 划词气泡条「转换块类型」(v1.6.0 语雀/Notion 同款) */
+function currentBlockLabel(ed) {
+  if (ed.isActive('heading', { level: 1 })) return 'H1 ▾';
+  if (ed.isActive('heading', { level: 2 })) return 'H2 ▾';
+  if (ed.isActive('heading', { level: 3 })) return 'H3 ▾';
+  if (ed.isActive('heading', { level: 4 })) return 'H4 ▾';
+  if (ed.isActive('heading', { level: 5 })) return 'H5 ▾';
+  if (ed.isActive('heading', { level: 6 })) return 'H6 ▾';
+  if (findCalloutAt(ed.state.selection.$from)) return '高亮块 ▾';
+  if (ed.isActive('blockquote')) return '引用 ▾';
+  if (ed.isActive('taskList')) return '任务 ▾';
+  if (ed.isActive('bulletList')) return '无序 ▾';
+  if (ed.isActive('orderedList')) return '有序 ▾';
+  if (ed.isActive('codeBlock')) return '代码 ▾';
+  return '正文 ▾';
+}
+
+function openBubbleTurnInto(anchor, inst) {
+  const ed = inst.editor;
+  const items = [
+    { label: '正文', hint: 'P', on: ed.isActive('paragraph') && !ed.isActive('blockquote') && !ed.isActive('bulletList') && !ed.isActive('orderedList') && !ed.isActive('taskList'), run: () => ed.chain().focus().setParagraph().run() },
+    { label: '标题 1', hint: 'H1', on: ed.isActive('heading', { level: 1 }), run: () => ed.chain().focus().setHeading({ level: 1 }).run() },
+    { label: '标题 2', hint: 'H2', on: ed.isActive('heading', { level: 2 }), run: () => ed.chain().focus().setHeading({ level: 2 }).run() },
+    { label: '标题 3', hint: 'H3', on: ed.isActive('heading', { level: 3 }), run: () => ed.chain().focus().setHeading({ level: 3 }).run() },
+    { label: '标题 4', hint: 'H4', on: ed.isActive('heading', { level: 4 }), run: () => ed.chain().focus().setHeading({ level: 4 }).run() },
+    { label: '引用', hint: '>', on: ed.isActive('blockquote') && !findCalloutAt(ed.state.selection.$from), run: () => ed.chain().focus().toggleBlockquote().run() },
+    {
+      label: '高亮块', hint: 'ℹ', on: !!findCalloutAt(ed.state.selection.$from),
+      run: () => {
+        const c = findCalloutAt(ed.state.selection.$from);
+        if (c) { ed.chain().focus().lift('blockquote').run(); return; }
+        ed.chain().focus().setBlockquote().updateAttributes('blockquote', { cls: 'lry-card lry-card-info' }).run();
+      }
+    },
+    { label: '无序列表', hint: '-', on: ed.isActive('bulletList'), run: () => ed.chain().focus().toggleBulletList().run() },
+    { label: '有序列表', hint: '1.', on: ed.isActive('orderedList'), run: () => ed.chain().focus().toggleOrderedList().run() },
+    { label: '任务列表', hint: '☑', on: ed.isActive('taskList'), run: () => ed.chain().focus().toggleTaskList().run() },
+    { label: '代码块', hint: '</>', on: ed.isActive('codeBlock'), run: () => ed.chain().focus().setCodeBlockLang('plain').run() }
+  ];
+  const menu = h('div', { class: 'lry-menu' }, items.map((it) => h('button', {
+    type: 'button',
+    class: 'lry-menu-item' + (it.on ? ' lry-menu-active' : ''),
+    onmousedown: (e) => e.preventDefault(),
+    onclick: () => { closePopover(); it.run(); }
+  }, h('span', { class: 'lry-menu-text' }, (it.on ? '✓ ' : '') + it.label), h('span', { class: 'lry-menu-hint' }, it.hint))));
+  popover(anchor, menu, { className: 'lry-turninto-pop' });
+}
+
+/* 划词浮动工具条按钮集(2026-11-21 现代编辑器增强;v1.6.0 新增块转换下拉与 AI 直达) */
 const FULL_BUBBLE_TOOLS = [
+  { label: currentBlockLabel, title: '转换块类型', run: (_ed, inst, btn) => openBubbleTurnInto(btn, inst) },
+  '|',
   { icon: 'bold', title: '加粗 (Ctrl+B)', run: (ed) => ed.chain().focus().toggleBold().run(), active: 'bold' },
   { icon: 'italic', title: '斜体 (Ctrl+I)', run: (ed) => ed.chain().focus().toggleItalic().run(), active: 'italic' },
   { icon: 'underline', title: '下划线 (Ctrl+U)', run: (ed) => ed.chain().focus().toggleUnderline().run(), active: 'underline' },
@@ -388,7 +450,9 @@ const FULL_BUBBLE_TOOLS = [
   { icon: 'marker', title: '高亮', run: (ed, inst, btn) => openColorPanel(btn, 'mark', inst), active: 'lryMark' },
   '|',
   { icon: 'link', title: '链接 (Ctrl+K)', run: (ed, inst) => DIALOGS.link(inst), active: 'link' },
-  { icon: 'removeformat', title: '清除格式', run: (ed) => ed.chain().focus().unsetAllMarks().run() }
+  { icon: 'removeformat', title: '清除格式', run: (ed) => ed.chain().focus().unsetAllMarks().run() },
+  '|',
+  { icon: 'ai', title: 'AI 助手', run: (_ed, inst) => { if (inst.aiApi && inst.aiApi.open) inst.aiApi.open(); } }
 ];
 
 function create(options) {
@@ -553,8 +617,8 @@ function create(options) {
   /* 划词浮动工具条(2026-11-21)与上下文工具条(2026-11-23):readonly 态不装配 */
   if (options.readonly !== true) {
     instance._bubbleDestroy = mountBubbleMenu(instance, FULL_BUBBLE_TOOLS, {
-      /* 选中图片/公式时让位给上下文工具条(节点选区非空选区,否则两条浮层叠加) */
-      suppress: () => !!(instance._ctxApi && (instance._ctxApi.isImageSelected() || instance._ctxApi.isMathSelected()))
+      /* 选中图片/公式/书签/脚注时让位给上下文工具条(节点选区非空选区,否则两条浮层叠加) */
+      suppress: () => !!(instance._ctxApi && instance._ctxApi.isNodeBarSelected())
     });
     instance._ctxCleanup = mountContextToolbar(instance);
   }
@@ -647,6 +711,9 @@ if (typeof window !== 'undefined') {
       nextFootnoteNumber, footnoteContextAt, shouldTakeSnapshot, pruneSnapshots, openImagePreview,
       fetchBookmarkMeta, openBookmarkDialog, openRenameTabDialog, hostOf, safeSrcUrl,
       markdownToHtml, htmlToMarkdown,
+      /* v1.6.0 */
+      findCalloutAt, findStatusAt, setCalloutType, setStatusType, CALLOUT_TYPES, STATUS_PRESETS,
+      wrapSelectionWithPair, WRAP_PAIRS, panguText, fixCnPunctuation, activeHeadingPos, currentBlockLabel,
       applyMath, selectedMath, setMathForm, FORMULA_PALETTE,
       parseFlow, serializeFlow, nextNodeId, readNode, readEdge, encodeLabel, decodeLabel,
       flowAdd, flowAddEdge, flowReconnect, flowRemoveNode, flowRemoveEdge, flowShift,
