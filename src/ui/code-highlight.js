@@ -14,6 +14,7 @@
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { BRUSH_TO_HLJS } from '../config.js';
+import { editorBase } from '../md/base.js';
 import { parseBrushClass, buildBrushClass } from '../extensions/brush.js';
 
 const MAX_HIGHLIGHT_CHARS = 30000; /* 超长代码块不做编辑态分词(逐键重算会卡) */
@@ -59,17 +60,15 @@ let loading = null;
 /**
  * 高亮资源目录(开源包约定,与 showdown/mermaid/katex 一致):
  * - window.LRY_EDITOR_HIGHLIGHT_BASE:显式指定目录(须含 highlight.min.js,可选 lry-code-themes.js)
- * - 否则 <包根>/third-party/highlight/,包根相对 <script src="…/dist/lry-editor.js"> 推断,
- *   window.LRY_EDITOR_BASE 可覆写包根
- * npm 引入(无 script 标签)时取 ./third-party/highlight/,建议自行先加载 highlight.js 或显式指定目录
+ * - 否则 <包根>/third-party/highlight/,包根取址见 md/base.js(按自身 script src 推断,
+ *   window.LRY_EDITOR_BASE 可覆写;npm 引入无 script 标签时退回 ./)
+ * 建议宿主页自行先加载 highlight.js,或显式指定目录
  */
 function highlightBase() {
   const fix = (u) => String(u).replace(/\/?$/, '/');
   if (typeof window === 'undefined') return null;
   if (window.LRY_EDITOR_HIGHLIGHT_BASE) return fix(window.LRY_EDITOR_HIGHLIGHT_BASE);
-  const s = typeof document !== 'undefined' && document.querySelector('script[src*="lry-editor"]');
-  const m = s ? /(.*)dist\//.exec(s.getAttribute('src')) : null;
-  return fix(window.LRY_EDITOR_BASE || (m ? m[1] : './')) + 'third-party/highlight/';
+  return editorBase() + 'third-party/highlight/';
 }
 
 /** 确保 highlight.js 与主题调色板就绪; resolves false 表示不可用(不高亮,不影响编辑) */
@@ -272,7 +271,7 @@ export function codeHighlightPlugin() {
       }
     },
     appendTransaction(transactions, oldState, newState) {
-      if (!highlightReady()) return null;
+      /* detectLanguage 是纯正则判定,不依赖 window.hljs 是否已加载完 */
       let pasted = false;
       const ranges = [];
       transactions.forEach((tr) => {

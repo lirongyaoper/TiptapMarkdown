@@ -100,7 +100,13 @@ export const LegacyStyle = Mark.create({
     return [{
       tag: 'span',
       getAttrs(el) {
-        return el.getAttribute('style') ? {} : false;
+        const raw = el.getAttribute('style');
+        if (!raw) return false;
+        const style = styleToObj(raw);
+        const hasRest = Object.keys(style).some(function (k) {
+          return MODELED_INLINE_PROPS.indexOf(k) < 0;
+        });
+        return hasRest ? {} : false;
       },
       /* 低优先级:官方 mark 先认领自己那部分,这里只收残渣 */
       priority: 10

@@ -222,8 +222,9 @@
 .lry-editor.lry-fullscreen .lry-editor-content .ProseMirror { min-height: 100%; }
 
 /* ================= 弹层/菜单 ================= */
+/* 统一层级序列:全屏编辑器(1300) < 气泡/上下文条(10050) < 全屏画板(10060) < 弹层(10080) < 模态对话框(10090) */
 .lry-popover {
-  position: fixed; z-index: 1350; background: #fff; border: 1px solid #dfe3ea;
+  position: fixed; z-index: 10080; background: #fff; border: 1px solid #dfe3ea;
   border-radius: 8px; box-shadow: 0 6px 24px rgba(20, 30, 60, .14);
   padding: 6px; max-height: 60vh; overflow: auto; animation: lryPop .12s ease-out;
 }
@@ -268,7 +269,7 @@
 
 /* ================= 对话框 ================= */
 .lry-dialog-overlay {
-  position: fixed; inset: 0; z-index: 1400; background: rgba(15, 22, 40, .45);
+  position: fixed; inset: 0; z-index: 10090; background: rgba(15, 22, 40, .45);
   display: flex; align-items: center; justify-content: center; padding: 20px;
   animation: lryFade .12s ease-out;
 }
@@ -1121,3 +1122,167 @@ body.lry-diagram-fs-on .lry-popover { z-index: 10080; }
 .lry-editor .lry-row-handle.lry-row-handle-next { opacity: .6; }
 .lry-editor .lry-row-handle.lry-row-handle-next:hover,
 .lry-editor .lry-row-handle.lry-row-handle-next:focus-visible { opacity: 1; }
+
+/* ====================================================================
+ * v1.5.0 编辑体验升级
+ * ==================================================================== */
+
+/* ---- 块拖拽手柄(⋮⋮,顶层块左外侧;悬停显示) ---- */
+.lry-row-drag {
+  position: absolute;
+  left: 2px;
+  top: auto;
+  margin-top: 5px;
+  width: 18px; height: 22px;
+  border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: #9aa2b1;
+  font-size: 11px; line-height: 1; letter-spacing: -1px;
+  cursor: grab; user-select: none; z-index: 5;
+  transform: translateX(-48px);
+  opacity: 0; transition: opacity .12s;
+  padding: 0;
+}
+.lry-row-drag:hover, .lry-row-drag:focus-visible { opacity: 1; color: #4a5260; background: #fff; border-color: #cdd4df; }
+.lry-row-drag:has(+ .lry-row-handle:hover),
+.lry-row-drag:has(+ .lry-row-handle + *:hover) { opacity: .85; }
+.lry-row-drag:active { cursor: grabbing; }
+.lry-editor.lry-row-handle-in .lry-row-drag { display: none; }
+@media (max-width: 1023px) {
+  .lry-row-drag { display: none; }
+}
+/* 拖拽落点线 */
+.lry-drop-line {
+  position: fixed; height: 3px; margin-top: -2px; z-index: 10060;
+  background: #1a66d6; border-radius: 2px; pointer-events: none;
+  box-shadow: 0 0 0 2px rgba(26, 102, 214, .18);
+}
+
+/* ---- 表格网格选择器 ---- */
+.lry-tgrid-pop { padding: 10px; }
+.lry-tgrid { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.lry-tgrid-label { font-size: 12px; color: #5a626e; min-width: 90px; text-align: center; }
+.lry-tgrid-cells { display: grid; grid-template-columns: repeat(10, 20px); grid-auto-rows: 20px; gap: 3px; }
+.lry-tgrid-cell { border: 1px solid #cdd4df; border-radius: 3px; background: #fff; padding: 0; cursor: pointer; }
+.lry-tgrid-cell:hover { border-color: #1a66d6; }
+.lry-tgrid-cell.on { background: #bcd8fb; border-color: #1a66d6; }
+.lry-tgrid-hdr { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #333a46; cursor: pointer; }
+.lry-tgrid-custom { display: flex; align-items: center; gap: 6px; }
+.lry-tgrid-num { width: 64px; height: 28px; font-size: 12px; text-align: center; }
+.lry-tgrid-x { color: #8a919c; font-size: 12px; }
+
+/* ---- 图片缩放尺寸浮标 ---- */
+.lry-img-dim {
+  position: absolute; right: 4px; bottom: 22px;
+  padding: 2px 8px; border-radius: 4px;
+  background: rgba(31, 39, 51, .85); color: #fff; font-size: 12px; line-height: 1.5;
+  pointer-events: none; white-space: nowrap; z-index: 6;
+}
+.lry-img-resizing { opacity: .9; }
+.lry-img-resize { touch-action: none; }
+.lry-editor .lry-imgwrap .lry-img-resize { width: 14px; height: 14px; }
+/* 触屏设备:手柄常显(无悬停) */
+@media (hover: none) {
+  .lry-editor .lry-imgwrap .lry-img-resize { opacity: .85; }
+  .lry-row-drag { opacity: .5; }
+}
+
+/* ---- 大图预览灯箱 ---- */
+.lry-lightbox {
+  position: fixed; inset: 0; z-index: 10095; background: rgba(10, 14, 24, .86);
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  animation: lryFade .15s ease-out;
+}
+.lry-lightbox-box { max-width: 94vw; max-height: 92vh; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.lry-lightbox-img { max-width: 94vw; max-height: 84vh; object-fit: contain; border-radius: 4px; box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+.lry-lightbox-cap { color: #dfe3ea; font-size: 13px; text-align: center; max-width: 80vw; }
+.lry-lightbox-close {
+  position: absolute; top: 14px; right: 18px; border: 0; background: transparent; color: #fff;
+  font-size: 30px; line-height: 1; cursor: pointer; opacity: .8; padding: 4px 8px; border-radius: 6px;
+}
+.lry-lightbox-close:hover { opacity: 1; background: rgba(255, 255, 255, .12); }
+
+/* ---- 代码块标题栏:文件名 / 换行 ---- */
+.lry-codebar-title {
+  flex: 1 1 120px; min-width: 90px; max-width: 260px; height: 24px;
+  border: 1px solid transparent; border-radius: 4px; background: transparent;
+  font-size: 12px; color: #5a626e; padding: 0 6px;
+}
+.lry-codebar-title:hover { background: #eef1f6; }
+.lry-codebar-title:focus { outline: none; border-color: #b7c8e6; background: #fff; }
+.lry-codebar-spacer { flex: 1; }
+.lry-codebar-btn {
+  border: 1px solid #dcdfe6; background: #fff; color: #5a626e; font-size: 11px; line-height: 1.4;
+  padding: 1px 8px; border-radius: 4px; cursor: pointer;
+}
+.lry-codebar-btn:hover { color: #1a66d6; border-color: #b7c8e6; }
+.lry-codebar-btn-on { background: #dceafe; color: #1a66d6; border-color: #b7c8e6; }
+.lry-codebox.lry-code-wrap pre { white-space: pre-wrap; word-break: break-word; }
+.lry-codebox.lry-code-wrap .lry-codegutter { display: none; }
+
+/* ---- 选项卡块(编辑态:限定 .ProseMirror 内,避免撞到图片对话框的 .lry-tabs) ---- */
+.ProseMirror .lry-tabs { margin: 12px 0; border: 1px solid #dfe3ea; border-radius: 8px; overflow: hidden; }
+.ProseMirror .lry-tabs-nav { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 8px 0; background: #f4f6fa; border-bottom: 1px solid #dfe3ea; }
+.ProseMirror .lry-tab { display: inline-block; padding: 5px 14px; font-size: 13px; color: #5a626e; cursor: pointer; border-radius: 6px 6px 0 0; border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
+.ProseMirror .lry-tab:hover { color: #1a66d6; }
+.ProseMirror .lry-tab.lry-tab-on { background: #fff; color: #1a66d6; font-weight: 600; border-color: #dfe3ea; border-bottom-color: #fff; }
+.ProseMirror .lry-tabpane { padding: 8px 14px; position: relative; }
+.ProseMirror .lry-tabpane-off { display: none; }
+/* 选中的书签卡片 */
+.lry-bookmark.ProseMirror-selectednode .lry-bookmark-link { outline: 2px solid #1ab394; outline-offset: -2px; border-radius: 8px; }
+.lry-bookmark-link { text-decoration: none; color: inherit; }
+
+/* ---- 书签卡片(编辑态) ---- */
+.lry-bookmark { margin: 12px 0; border: 1px solid #dfe3ea; border-radius: 8px; background: #fbfcfe; overflow: hidden; }
+.lry-bookmark-link { display: flex; align-items: center; gap: 14px; padding: 12px 16px; }
+.lry-bookmark-text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.lry-bookmark-title { font-size: 14px; font-weight: 600; color: #1f2733; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lry-bookmark-desc { font-size: 12.5px; color: #5a626e; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lry-bookmark-url { font-size: 12px; color: #8a919c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lry-bookmark-icon { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; flex: none; background: #eef1f6; }
+.lry-bm-urlrow { display: flex; align-items: flex-end; gap: 8px; }
+.lry-bm-urlrow .lry-field { flex: 1; margin-bottom: 0; }
+.lry-bm-urlrow .lry-btn { margin-bottom: 1px; white-space: nowrap; }
+.lry-lite-link-pop, .lry-writing-pop { min-width: 160px; }
+
+/* ---- 专注模式 / 打字机 ---- */
+.lry-editor.lry-focus-mode .ProseMirror > .lry-block-focused { position: relative; }
+.lry-editor.lry-focus-mode .ProseMirror > * { transition: opacity .18s; }
+.lry-editor.lry-focus-mode .ProseMirror > *:not(.lry-block-focused):not(.lry-row-drag):not(.lry-row-handle) { opacity: .28; }
+.lry-editor.lry-focus-mode .ProseMirror > *:not(.lry-block-focused):hover { opacity: 1; }
+.lry-editor.lry-typewriter-mode .ProseMirror { padding-bottom: 45vh; }
+
+/* ---- 历史版本对话框 ---- */
+.lry-snap-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.lry-snap-empty { padding: 20px; text-align: center; color: #98a0ad; font-size: 13px; }
+.lry-snap-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
+.lry-snap-item { border: 1px solid #e3e9f2; border-radius: 8px; padding: 10px 12px; }
+.lry-snap-meta { display: flex; align-items: center; gap: 10px; font-size: 13px; flex-wrap: wrap; }
+.lry-snap-len { color: #8a919c; font-size: 12px; }
+.lry-snap-tag { font-size: 11px; color: #1a66d6; background: #eef4ff; border-radius: 4px; padding: 1px 6px; }
+.lry-snap-acts { display: flex; gap: 6px; margin-top: 8px; }
+.lry-snap-preview { margin-top: 8px; padding: 8px 10px; background: #f7f9fc; border-radius: 6px; font-size: 12.5px; color: #5a626e; line-height: 1.6; }
+.lry-snap-preview[hidden] { display: none; }
+
+/* ---- 大纲(窄屏抽屉 + 关闭按钮) ---- */
+.lry-outline-close { margin-left: auto; border: 0; background: transparent; font-size: 18px; line-height: 1; color: #8a919c; cursor: pointer; padding: 0 4px; border-radius: 4px; }
+.lry-outline-close:hover { background: #eef1f6; color: #333a46; }
+.lry-outline-head { display: flex; align-items: center; }
+.lry-outline-row { display: flex; align-items: center; }
+.lry-outline-row .lry-outline-arrow { border: 0; background: transparent; cursor: pointer; padding: 4px 2px 4px 10px; flex: none; font-size: 10px; color: #8a919c; }
+.lry-outline-row .lry-outline-arrow:hover { color: #1a66d6; }
+.lry-outline-row .lry-outline-item { flex: 1; min-width: 0; padding-left: 4px; }
+.lry-outline-row.lry-outline-l2 .lry-outline-arrow { padding-left: 20px; }
+.lry-outline-row.lry-outline-l3 .lry-outline-arrow { padding-left: 32px; }
+.lry-outline-row.lry-outline-l4 .lry-outline-arrow, .lry-outline-row.lry-outline-l5 .lry-outline-arrow, .lry-outline-row.lry-outline-l6 .lry-outline-arrow { padding-left: 44px; }
+.lry-outline-row.lry-outline-l4 .lry-outline-item, .lry-outline-row.lry-outline-l5 .lry-outline-item, .lry-outline-row.lry-outline-l6 .lry-outline-item { font-size: 12px; color: #6b7280; }
+@media (max-width: 640px) {
+  .lry-outline-panel { position: fixed; left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 70vh; border-radius: 14px 14px 0 0; z-index: 10085; box-shadow: 0 -6px 24px rgba(20,30,60,.18); }
+}
+
+/* ---- Markdown 行号槽按钮触屏可见 ---- */
+@media (hover: none) {
+  .lry-md-rowbtn { opacity: .6; }
+}
+
+/* ---- 斜杠面板 listbox 语义的可视部分 ---- */
+.lry-slash-list[role="listbox"] .lry-menu-item { width: 100%; }

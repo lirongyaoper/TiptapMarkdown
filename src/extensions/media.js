@@ -41,6 +41,16 @@ export const LryImage = Image.extend({
       }
     };
   },
+  /* 官方 Image 默认不解析 data: 地址(allowBase64=false)。后果有两个:
+     - 默认 memory 适配器把图片存成 dataURI,带图的内容重新载入时图片整张丢掉;
+     - 富文本粘贴里的 data: 图片进不了文档,index.js 里"粘贴 data:URI 图片延迟转存"从未触发过。
+     这里放行栅格图的 data: 地址(白名单与 typora-rules / md-core 一致),SVG 等其它类型仍不解析 */
+  parseHTML() {
+    return [
+      { tag: 'img[src]:not([src^="data:"])' },
+      { tag: 'img[src^="data:"]', getAttrs: (el) => (/^data:image\/(?:png|jpe?g|gif|webp|bmp)[;,]/i.test(el.getAttribute('src') || '') ? null : false) }
+    ];
+  },
   renderHTML({ node, HTMLAttributes }) {
     const attrs = { ...HTMLAttributes };
     delete attrs.float;
@@ -60,20 +70,23 @@ export const LryImage = Image.extend({
       })
     };
   },
-  /* 图片等比缩放手柄(2026-11-21 现代编辑器增强):
+  /* 图片等比缩放手柄(2026-11-21;v1.5.0 升 Pointer Events 触屏可拖 + 实时像素尺寸浮标):
      悬停/选中图片出现右下角拖拽点,拖拽以宽度为基准等比缩放(40px~容器宽);
      尺寸持久化走 width/height 属性(服务端 remove_xss 的 img 属性白名单已放行),
      序列化仍由 renderHTML 输出,NodeView 仅负责编辑态交互与属性回写 */
   addNodeView() {
     return ({ node, editor, getPos }) => {
+      let curNode = node;
       const wrap = document.createElement('span');
       wrap.className = 'lry-imgwrap';
       const img = document.createElement('img');
       const handle = document.createElement('span');
       handle.className = 'lry-img-resize';
       handle.title = '拖拽调整大小';
+      handle.setAttribute('aria-label', '拖拽等比缩放图片');
 
       const sync = (n) => {
+        curNode = n;
         img.setAttribute('src', n.attrs.src || '');
         if (n.attrs.alt != null) img.setAttribute('alt', n.attrs.alt); else img.removeAttribute('alt');
         if (n.attrs.title) img.setAttribute('title', n.attrs.title); else img.removeAttribute('title');
@@ -89,8 +102,11 @@ export const LryImage = Image.extend({
       };
       sync(node);
 
-      handle.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
+      let dragging = false;
+      const startResize = (e) => {
+        if (dragging || !editor.isEditable) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        dragging = true;
         e.preventDefault();
         e.stopPropagation();
         const rect = img.getBoundingClientRect();
@@ -101,29 +117,63 @@ export const LryImage = Image.extend({
           startW = parseInt(img.getAttribute('width'), 10) || 400;
           startH = parseInt(img.getAttribute('height'), 10) || Math.round(startW * 0.75);
         }
-        const ratio = startH / startW;
+        const ratio = (img.naturalWidth && img.naturalHeight)
+          ? (img.naturalHeight / img.naturalWidth)
+          : (startH / startW);
         const startX = e.clientX;
         const container = wrap.closest('.lry-editor-content') || wrap.parentElement;
         const maxW = container && container.clientWidth ? container.clientWidth : 1200;
+
+        /* 拖动中显示实时像素尺寸浮标(松手销毁,不入 DOM 契约) */
+        const badge = document.createElement('span');
+        badge.className = 'lry-img-dim';
+        let curW = Math.round(startW);
+        let curH = Math.round(curW * ratio);
+        badge.textContent = curW + ' × ' + curH + ' px';
+        wrap.appendChild(badge);
+        wrap.classList.add('lry-img-resizing');
+
         const move = (ev) => {
-          const w = Math.max(40, Math.min(Math.round(startW + (ev.clientX - startX)), Math.max(40, maxW)));
-          img.setAttribute('width', w);
-          img.setAttribute('height', Math.round(w * ratio));
+          curW = Math.max(40, Math.min(Math.round(startW + (ev.clientX - startX)), Math.max(40, maxW)));
+          curH = Math.max(1, Math.round(curW * ratio));
+          img.setAttribute('width', curW);
+          img.setAttribute('height', curH);
+          badge.textContent = curW + ' × ' + curH + ' px';
         };
         const up = () => {
+          if (!dragging) return;
+          dragging = false;
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          document.removeEventListener('pointercancel', up);
           document.removeEventListener('mousemove', move);
           document.removeEventListener('mouseup', up);
-          const w = parseInt(img.getAttribute('width'), 10) || startW;
-          const h = parseInt(img.getAttribute('height'), 10) || Math.round(w * ratio);
+          wrap.classList.remove('lry-img-resizing');
+          if (badge.parentNode) badge.parentNode.removeChild(badge);
           editor.chain().focus().command(({ tr }) => {
             const pos = typeof getPos === 'function' ? getPos() : getPos;
-            if (typeof pos === 'number') tr.setNodeMarkup(pos, undefined, { ...node.attrs, width: w, height: h });
-            return true;
+            const live = typeof pos === 'number' ? tr.doc.nodeAt(pos) : null;
+            if (live && live.type.name === 'image') {
+              tr.setNodeMarkup(pos, undefined, { ...live.attrs, width: String(curW), height: String(curH) });
+              return true;
+            }
+            return false;
           }).run();
         };
-        document.addEventListener('mousemove', move);
-        document.addEventListener('mouseup', up);
-      });
+        if (typeof window.PointerEvent === 'function' && e.pointerId !== undefined) {
+          document.addEventListener('pointermove', move);
+          document.addEventListener('pointerup', up);
+          document.addEventListener('pointercancel', up);
+        } else {
+          document.addEventListener('mousemove', move);
+          document.addEventListener('mouseup', up);
+        }
+      };
+
+      if (typeof window.PointerEvent === 'function') {
+        handle.addEventListener('pointerdown', startResize);
+      }
+      handle.addEventListener('mousedown', startResize);
 
       wrap.appendChild(img);
       wrap.appendChild(handle);
@@ -131,11 +181,9 @@ export const LryImage = Image.extend({
         dom: wrap,
         update(updatedNode) {
           if (updatedNode.type.name !== 'image') return false;
-          node = updatedNode;
-          sync(node);
+          sync(updatedNode);
           return true;
         },
-        /* 手柄事件自行处理,不进 ProseMirror 事件流 */
         stopEvent(e) {
           return e.target === handle;
         },

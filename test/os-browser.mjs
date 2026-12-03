@@ -94,11 +94,27 @@ try {
     diagramTools: document.querySelectorAll('.lry-editor .lry-diagram-dock-btn').length,
     diagramCanvas: !!(document.querySelector('.lry-editor .lry-diagram') || {}).__lryCanvas
   }));
-  ok(s.version === '1.4.3', 'full: 版本 1.4.3(' + s.version + ')');
+  ok(s.version === '1.5.0', 'full: 版本 1.5.0(' + s.version + ')');
   ok(s.buttons >= 80 && s.hasInst, 'full: 工具栏 ' + s.buttons + ' 钮,实例已建');
   ok(s.adapterGlobals === 'function/function', 'full: 适配器全局入口(setAdapter / createUrlAdapter)');
   ok(s.mermaid, 'third-party 基址推断:mermaid 已从包内 third-party/ 加载');
   ok(s.diagram && s.diagramKind === 'flow' && s.diagramCanvas && s.diagramTools === 8, '画板:流程图可视化编辑与 8 个自由画布工具已接入');
+  /* v1.5.0 的样例块随首页载入;书签卡「获取信息」由 demo 在 memory 适配器之上补的 bookmarkMeta 提供 */
+  const demoBlocks = await page.evaluate(async () => {
+    const i = [...window.LRYEditor.instances.values()][0];
+    const meta = await i.options.adapter.bookmarkMeta('https://example.com/');
+    return {
+      meta: /演示数据/.test(meta.title) && typeof i.options.adapter.upload === 'function' && typeof i.options.adapter.list === 'function',
+      tabs: !!document.querySelector('.lry-editor .lry-tabs'), bookmark: !!document.querySelector('.lry-editor .lry-bookmark'),
+      fn: document.querySelectorAll('.lry-editor sup.lry-fn').length, footnotes: !!document.querySelector('.lry-editor .lry-footnotes'),
+      title: (document.querySelector('.lry-editor .lry-codebar-title') || {}).value,
+      wrapOn: !!document.querySelector('.lry-editor .lry-codebar-btn-on[title="自动换行开关"]'),
+      drag: document.querySelectorAll('.lry-editor .lry-row-drag').length
+    };
+  });
+  ok(demoBlocks.meta, 'demo 页:适配器在 memory 之上提供 bookmarkMeta(演示数据,不联网)');
+  ok(demoBlocks.tabs && demoBlocks.bookmark && demoBlocks.fn === 1 && demoBlocks.footnotes && demoBlocks.title === 'greet.js' && demoBlocks.wrapOn && demoBlocks.drag >= 10,
+    'demo 首页:选项卡 / 书签卡 / 脚注 / 带文件名与换行的代码块 / 块拖拽手柄(' + JSON.stringify(demoBlocks) + ')');
 
   /* ---- 画板工具切换 / 源码模式隐藏并恢复布局块 ---- */
   await page.evaluate(() => { window.__inst = [...window.LRYEditor.instances.values()][0]; });
@@ -248,6 +264,11 @@ try {
   await sleep(400);
   const pasted = await page.evaluate(() => window.__inst.getContent());
   ok(/<img src="data:image\/png;base64,/.test(pasted), '粘贴图片:经默认 memory 适配器转 dataURI 插入');
+  /* 官方 Image 扩展默认不解析 data: 地址:此前默认 memory 流程存下的内容重新载入时,图片整张丢掉 */
+  await page.evaluate(() => { window.__savedImg = window.__inst.getContent(); window.__inst.setContent(window.__savedImg); });
+  await sleep(250);
+  const reloaded = await page.evaluate(() => ({ same: window.__inst.getContent() === window.__savedImg, imgs: document.querySelectorAll('.lry-editor .ProseMirror img[src^="data:image/png"]').length }));
+  ok(reloaded.same && reloaded.imgs === 1, '默认 memory 流程:带 dataURI 图片的内容重新载入后逐字节一致(存量缺陷:图片在解析阶段被丢弃)');
   await page.evaluate(() => {
     const dt = new DataTransfer();
     dt.items.add(new File(['video-bytes'], 'v.mp4', { type: 'video/mp4' }));
@@ -263,6 +284,40 @@ try {
   ok(await page.evaluate(() => !!document.querySelector('.lry-gallery-item img[src^="data:image/png"]')), '在线管理画廊列出已上传图片(memory 适配器 list)');
   await page.evaluate(() => document.querySelectorAll('.lry-dialog-x').forEach((x) => x.click()));
   await sleep(300);
+
+  /* ---- 富文本粘贴里的 data: 图片:延迟转存到实例的适配器(存量缺陷:解析阶段被丢弃,转存从未触发) ---- */
+  const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  await page.evaluate((src) => {
+    window.__px = [];
+    const host = document.createElement('div');
+    host.id = 'px_host';
+    document.body.appendChild(host);
+    window.__pxInst = LRYEditor.create({
+      mount: '#px_host', textarea: '__px', value: '<p>锚点</p>',
+      adapter: {
+        name: 'paste-probe',
+        upload: async (file) => { window.__px.push(file.name + '|' + file.type + '|' + file.size); return { url: '/probe/' + file.name, title: file.name, filetype: 1 }; },
+        list: async () => ({ list: [], total: 0 }),
+        catch: async (sources) => ({ state: 'SUCCESS', list: sources.map((x) => ({ state: 'SUCCESS', url: '/probe/c.png', source: x })) }),
+        ai: async () => ''
+      }
+    });
+  }, PNG_1PX);
+  await sleep(200); /* 粘贴监听在 Tiptap 的 create 事件(下一拍)里挂载 */
+  await page.evaluate((src) => {
+    const ed = window.__pxInst.editor;
+    ed.chain().setTextSelection(3).run();
+    ed.view.focus();
+    const dt = new DataTransfer();
+    dt.setData('text/html', '<p>图文<b>混排</b><img src="' + src + '"></p>');
+    dt.setData('text/plain', '图文混排');
+    ed.view.dom.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+  }, PNG_1PX);
+  await sleep(600);
+  const transferred = await page.evaluate(() => ({ calls: window.__px, html: window.__pxInst.getContent() }));
+  ok(transferred.calls.length === 1 && /^paste-.*\.png\|image\/png\|\d+$/.test(transferred.calls[0]) && /<strong>混排<\/strong><img src="\/probe\/paste-[^"]+\.png"/.test(transferred.html),
+    '富文本粘贴:data: 图片延迟转存到实例的适配器,文字格式保留(' + JSON.stringify(transferred.calls) + ')');
+  await page.evaluate(() => { window.__pxInst.destroy(); document.getElementById('px_host').remove(); });
 
   /* ---- 链接上下文条 / 查找条(真实鼠标键盘) ---- */
   await page.evaluate(() => window.__inst.setContent('<p>前文<a href="https://example.com/page">站内链接</a>后文</p>'));
@@ -301,6 +356,204 @@ try {
   await page.evaluate(() => { window.__inst.mdApi.toggle(); });
   await sleep(300);
 
+  /* ================= v1.5.0:jsdom 测不到的部分(真实选区 / 焦点 / 原生拖放 / 真实按键) =================
+   * jsdom 没有 Selection API:范围选区会立刻折叠为空,所以格式刷这类依赖选区的功能只能在这里验 */
+  const setDoc = async (html) => { await page.evaluate((h) => window.__inst.setContent(h), html); await sleep(250); };
+  const content = () => page.evaluate(() => window.__inst.getContent());
+  const center = (sel, nth = 0) => page.evaluate((s, n) => { const el = document.querySelectorAll(s)[n]; if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }, sel, nth);
+  const clickEl = async (sel, nth) => { const c = await center(sel, nth); await page.mouse.click(c.x, c.y); await sleep(120); };
+  const closeDialogs = async () => { await page.evaluate(() => document.querySelectorAll('.lry-dialog-x').forEach((x) => x.click())); await sleep(250); };
+  /* 真实鼠标拖选 from..to(用 coordsAtPos 取字符左右边缘) */
+  const dragSelect = async (from, to) => {
+    const c = await page.evaluate((a, b) => { const v = window.__inst.editor.view; const c1 = v.coordsAtPos(a), c2 = v.coordsAtPos(b); return { x1: c1.left, x2: c2.left, y: (c1.top + c1.bottom) / 2 }; }, from, to);
+    await page.mouse.move(c.x1 + 0.5, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x2 - 0.5, c.y, { steps: 8 });
+    await page.mouse.up();
+    await sleep(100);
+  };
+
+  /* ---- 格式刷:真实拖选 → 拾取 → 另一段落里拖选目标,松手后应用 ----
+   * 目标要放在另一段:同一段里刷出相同格式后,ProseMirror 会把相邻且格式相同的文本合并成一个节点,看不出区别 */
+  await setDoc('<p><strong><span style="color:red">粗红</span></strong></p><p>目标文字</p>');
+  await dragSelect(1, 3);
+  ok(await page.evaluate(() => { const s = window.__inst.editor.state.selection; return s.from === 1 && s.to === 3; }), '真实拖选:选区正好落在「粗红」');
+  await clickEl('.lry-editor [data-cmd=formatmatch]');
+  ok(await page.evaluate(() => !!window.__inst._painter && document.querySelector('.lry-editor [data-cmd=formatmatch]').classList.contains('lry-btn-tool-active')), '格式刷:拾取格式,按钮进入激活态');
+  /* 在既有选区的边缘按下会被 ProseMirror 当成"拖动选中内容"而把选区扩出去:先点一下目标段开头收起选区 */
+  const p2 = await page.evaluate(() => { const c = window.__inst.editor.view.coordsAtPos(5); return { x: c.left, y: (c.top + c.bottom) / 2 }; });
+  await page.mouse.click(p2.x + 1, p2.y);
+  await sleep(120);
+  ok(await page.evaluate(() => !!window.__inst._painter), '格式刷:选区变化(收起)不消耗格式刷');
+  await dragSelect(5, 9);
+  const painted = await page.evaluate(() => ({ html: window.__inst.getContent(), painter: !!window.__inst._painter, pressed: document.querySelector('.lry-editor [data-cmd=formatmatch]').getAttribute('aria-pressed') }));
+  ok(/<p>(<strong><span style="color: ?red;? ?">粗红<\/span><\/strong>|<span style="color: red;"><strong>粗红<\/strong><\/span>)<\/p><p>(<strong><span style="color: red;">目标文字<\/span><\/strong>|<span style="color: red;"><strong>目标文字<\/strong><\/span>)<\/p>/.test(painted.html) && !painted.painter && painted.pressed === 'false',
+    '格式刷:拖选「目标文字」松手后应用加粗 + 颜色,随后退出格式刷(' + painted.html + ')');
+
+  /* ---- 对话框:真实打开 → 焦点入框 → Esc 关闭 → 焦点还原 ---- */
+  await setDoc('<p>链接文字</p>');
+  await clickEl('.lry-editor [data-cmd=link]');
+  await sleep(200);
+  const dlgOpen = await page.evaluate(() => { const d = document.querySelector('.lry-dialog'); return d ? { inside: d.contains(document.activeElement), role: d.getAttribute('role'), modal: d.getAttribute('aria-modal') } : null; });
+  ok(dlgOpen && dlgOpen.inside && dlgOpen.role === 'dialog' && dlgOpen.modal === 'true', '对话框:打开后焦点在框内,role=dialog / aria-modal');
+  await page.keyboard.press('Escape');
+  await sleep(350);
+  const dlgClosed = await page.evaluate(() => ({ open: !!document.querySelector('.lry-dialog'), tag: document.activeElement.tagName, cls: document.activeElement.className }));
+  ok(!dlgClosed.open && dlgClosed.tag !== 'BODY', '对话框:真实 Esc 关闭,焦点还原到原元素(' + dlgClosed.tag + '.' + dlgClosed.cls + ')');
+
+  /* ---- Ctrl+Shift+V 纯文本粘贴:把富文本写进系统剪贴板,走真实的原生粘贴 ----
+   * 剪贴板事件不带修饰键状态,编辑器靠宿主跟踪 keydown / keyup / blur 判断(此前真实浏览器里从未触发);
+   * 用合成的 paste 事件测不出来:无头浏览器里空剪贴板的原生粘贴会让编辑区失焦一次,blur 就把标记清掉了 */
+  await page.evaluate(async () => {
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/plain': new Blob(['加粗 https://example.com/x'], { type: 'text/plain' }),
+      'text/html': new Blob(['<p><strong>加粗</strong> <a href="https://example.com/x">https://example.com/x</a></p>'], { type: 'text/html' })
+    })]);
+  });
+  const pasteNative = async (shift) => {
+    await setDoc('<p></p>');
+    await page.evaluate(() => { const ed = window.__inst.editor; ed.chain().setTextSelection(1).run(); ed.view.focus(); });
+    if (shift) await page.keyboard.down('Shift');
+    await page.keyboard.down('Control');
+    await page.keyboard.press('KeyV');
+    await page.keyboard.up('Control');
+    if (shift) await page.keyboard.up('Shift');
+    await sleep(450);
+    return content();
+  };
+  const rich = await pasteNative(false);
+  ok(/<strong>加粗<\/strong>/.test(rich) && /<a [^>]*href="https:\/\/example\.com\/x"/.test(rich), 'Ctrl+V:原生粘贴保留加粗与链接(' + rich + ')');
+  await page.evaluate(() => { const ed = window.__inst.editor; ed.chain().setTextSelection(1).run(); ed.view.focus(); });
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Shift');
+  ok(await page.evaluate(() => { const k = window.__inst._modKeys; return !!(k && k.mod && k.shift); }), '修饰键跟踪:真实按键 Ctrl / Shift 按下期间记录修饰状态');
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+  const plain = await pasteNative(true);
+  ok(plain === '<p>加粗 https://example.com/x</p>', 'Ctrl+Shift+V:原生粘贴走纯文本,不加粗、网址不转链接(' + plain + ')');
+  ok(/<strong>加粗<\/strong>/.test(await pasteNative(false)), '再按 Ctrl+V:恢复富文本粘贴');
+
+  /* ---- 块拖拽:真实原生拖放(悬停 → 按住 → 分步移动 → 松开) ---- */
+  await setDoc('<p>甲</p><p>乙</p><p>丙</p>');
+  const dragInfo = await page.evaluate(() => [...document.querySelectorAll('.lry-editor .lry-row-drag')].map((h) => { const r = h.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, draggable: h.draggable, text: h.textContent }; }));
+  ok(dragInfo.length === 3 && dragInfo.every((d) => d.draggable && d.text === '⋮⋮'), '块拖拽:每个顶层块一个可拖动的 ⋮⋮ 手柄');
+  await page.mouse.move(dragInfo[0].x, dragInfo[0].y);
+  await sleep(150);
+  await page.mouse.down();
+  await page.mouse.move(dragInfo[0].x + 60, dragInfo[0].y + 8, { steps: 4 });
+  await page.mouse.move(dragInfo[2].x + 60, dragInfo[2].y + 26, { steps: 12 });
+  await sleep(250);
+  const dragging = await page.evaluate(() => !!document.querySelector('.lry-drop-line'));
+  await page.mouse.up();
+  await sleep(350);
+  const dragged = await page.evaluate(() => ({ text: window.__inst.editor.state.doc.textContent, line: !!document.querySelector('.lry-drop-line') }));
+  ok(dragging && !dragged.line, '块拖拽:拖动中显示落点线,松手后移除');
+  ok(dragged.text === '乙丙甲', '块拖拽:原生拖放把第 1 块移到末尾(' + dragged.text + ')');
+
+  /* ---- 真实按键:F8 专注 / F9 打字机 / Ctrl+Alt+F 脚注 ---- */
+  await setDoc('<p>一</p><p>二</p>');
+  await page.evaluate(() => { const ed = window.__inst.editor; ed.chain().setTextSelection(2).run(); ed.view.focus(); });
+  await page.keyboard.press('F8');
+  const f8on = await page.evaluate(() => ({ focus: window.__inst.writingApi.isFocus(), cls: window.__inst.wrapper.classList.contains('lry-focus-mode'), focused: window.__inst.wrapper.querySelectorAll('.lry-block-focused').length }));
+  ok(f8on.focus && f8on.cls && f8on.focused === 1, 'F8:开启专注模式,当前块高亮');
+  await page.keyboard.press('F9');
+  ok(await page.evaluate(() => window.__inst.writingApi.isTypewriter() && window.__inst.wrapper.classList.contains('lry-typewriter-mode')), 'F9:开启打字机模式');
+  await page.keyboard.press('F8');
+  await page.keyboard.press('F9');
+  ok(await page.evaluate(() => !window.__inst.writingApi.isFocus() && !window.__inst.writingApi.isTypewriter()), 'F8 / F9 再按一次关闭');
+  await setDoc('<p>句一</p>');
+  await page.evaluate(() => { const ed = window.__inst.editor; ed.chain().setTextSelection(3).run(); ed.view.focus(); });
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Alt');
+  await page.keyboard.press('KeyF');
+  await page.keyboard.up('Alt');
+  await page.keyboard.up('Control');
+  await sleep(250);
+  const fn = await content();
+  ok(/<sup class="lry-fn">1<\/sup>/.test(fn) && /<div class="lry-footnotes"><p class="lry-fn-def"><sup class="lry-fn-label">1<\/sup>/.test(fn), 'Ctrl+Alt+F:插入脚注引用与定义(' + fn + ')');
+  await page.keyboard.type('脚注说明');
+  await sleep(200);
+  ok(/<sup class="lry-fn-label">1<\/sup> 脚注说明/.test(await content()), '脚注:插入后光标在定义行,直接输入');
+
+  /* ---- 代码块:真实输入文件名(回车确认)+ 换行开关 ---- */
+  await setDoc('<pre class="brush:js;toolbar:false;">const a = 1;</pre>');
+  await clickEl('.lry-editor .lry-codebar-title');
+  await page.keyboard.type('app.js');
+  await page.keyboard.press('Enter');
+  await sleep(200);
+  await clickEl('.lry-editor .lry-codebar-btn[title="自动换行开关"]');
+  ok((await content()) === '<pre class="brush:js;toolbar:false;lry-code-wrap" title="app.js">const a = 1;</pre>', '代码块:文件名 + 换行写入契约形态(' + await content() + ')');
+  await clickEl('.lry-editor .lry-codebar-btn[title="自动换行开关"]');
+  ok((await content()) === '<pre class="brush:js;toolbar:false;" title="app.js">const a = 1;</pre>', '代码块:换行可真正关掉');
+
+  /* ---- 表格网格:真实鼠标悬停 + 点选(打开弹层用 DOM 点击:到这一步页面已滚动,真实点击可能落到悬浮条上) ---- */
+  await setDoc('<p>x</p>');
+  await page.evaluate(() => document.querySelector('.lry-editor [data-cmd=inserttable]').click());
+  await sleep(250);
+  const g3 = await center('.lry-tgrid-cell:nth-child(22)'); /* 第 3 行第 2 列 */
+  await page.mouse.move(g3.x, g3.y);
+  await sleep(120);
+  ok((await page.evaluate(() => document.querySelector('.lry-tgrid-label').textContent)) === '3 × 2 表格', '表格网格:悬停显示「3 × 2 表格」');
+  await page.mouse.click(g3.x, g3.y);
+  await sleep(300);
+  const gridHtml = await content();
+  ok(/<thead><tr>(<th><\/th>){2}<\/tr><\/thead><tbody>(<tr>(<td><\/td>){2}<\/tr>){2}<\/tbody>/.test(gridHtml) && !(await page.evaluate(() => !!document.querySelector('.lry-tgrid-pop'))), '表格网格:点选插入 3 行 × 2 列,首行为表头');
+
+  /* ---- 书签卡「获取信息」:实例级适配器提供 bookmarkMeta,真实输入与点击 ---- */
+  await page.evaluate(() => {
+    window.__meta = [];
+    const host = document.createElement('div');
+    host.id = 'bm_host';
+    document.body.appendChild(host);
+    window.__bmInst = LRYEditor.create({
+      mount: '#bm_host', textarea: '__bm', value: '<p>x</p>',
+      adapter: Object.assign({}, LRYEditor.memoryAdapter, {
+        async bookmarkMeta(url) { window.__meta.push(url); return { url, title: '浏览器里的标题', desc: '浏览器里的简介', icon: '' }; }
+      })
+    });
+    window.__bmInst.editor.chain().setContent('<p>x</p>').focus('end').run();
+    LRYEditor._internals.openBookmarkDialog(window.__bmInst, {});
+  });
+  await sleep(250);
+  await page.keyboard.type('example.com/a');
+  await clickEl('.lry-dialog .lry-bm-urlrow .lry-btn');
+  await page.waitForFunction(() => document.querySelectorAll('.lry-dialog input')[1].value === '浏览器里的标题', { timeout: 4000 });
+  await page.evaluate(() => document.querySelector('.lry-dialog .lry-dialog-foot .lry-btn-primary').click());
+  await sleep(350);
+  const bm = await page.evaluate(() => ({ html: window.__bmInst.getContent(), calls: window.__meta, open: !!document.querySelector('.lry-dialog') }));
+  ok(bm.calls.join() === 'https://example.com/a' && /<span class="lry-bookmark-title">浏览器里的标题<\/span><span class="lry-bookmark-desc">浏览器里的简介<\/span>/.test(bm.html) && !bm.open, '书签卡:经实例适配器的 bookmarkMeta 抓取并插入(' + bm.html.slice(0, 90) + '…)');
+  await page.evaluate(() => { window.__bmInst.destroy(); document.getElementById('bm_host').remove(); });
+
+  /* ---- 图片灯箱:真实点击图片 → 上下文条 → 大图预览 → Esc ---- */
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  await setDoc('<p><img src="' + PNG + '" width="240" height="80"></p>');
+  await clickEl('.lry-editor .ProseMirror img');
+  await sleep(400);
+  ok(await page.evaluate(() => !!document.querySelector('.lry-ctxbar [title^="大图预览"]')), '图片:真实点击选中图片,上下文条出现「大图预览」');
+  await clickEl('.lry-ctxbar [title^="大图预览"]');
+  await sleep(250);
+  ok(await page.evaluate(() => { const lb = document.querySelector('.lry-lightbox'); return !!lb && getComputedStyle(lb).display !== 'none' && !!lb.querySelector('.lry-lightbox-img'); }), '灯箱:打开');
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  ok(await page.evaluate(() => !document.querySelector('.lry-lightbox')), '灯箱:Esc 关闭');
+
+  /* ---- 历史版本:状态栏入口 → 对话框 → Esc(前面的用例改动很多,自动保存可能已先记过版本:按相对份数断言) ---- */
+  const hist = await page.evaluate(() => {
+    const before = window.__inst.historyApi.list().length;
+    window.__inst.historyApi.saveNow('浏览器');
+    const btn = [...document.querySelectorAll('.lry-editor .lry-status-btn')].find((b) => /^历史版本/.test(b.textContent.trim()));
+    const text = btn.textContent.trim();
+    btn.click();
+    return { before, text, after: window.__inst.historyApi.list().length };
+  });
+  await sleep(250);
+  ok(hist.text === '历史版本(' + hist.after + ')' && hist.after === Math.min(5, hist.before + 1), '历史版本:保存一版后按钮显示份数(' + hist.text + ')');
+  ok(await page.evaluate((n) => { const d = document.querySelector('.lry-dialog'); return !!d && d.querySelectorAll('.lry-snap-item').length === n && d.contains(document.activeElement); }, hist.after), '历史版本:对话框列出快照,焦点入框');
+  await page.keyboard.press('Escape');
+  await sleep(350);
+  ok(await page.evaluate(() => !document.querySelector('.lry-dialog')), '历史版本:Esc 关闭');
+  await page.evaluate(() => { try { Object.keys(localStorage).filter((k) => /^lry-autosave-/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* ignore */ } });
+
   /* ---- 移动端视口 ---- */
   await page.setViewport({ width: 390, height: 800 });
   await page.evaluate(() => window.__inst.setContent('<p>移动端</p><pre class="brush:js;toolbar:false;">const a = 1;</pre>'));
@@ -313,7 +566,7 @@ try {
   await page.goto(base + '/demo/lite.html', { waitUntil: 'networkidle0' });
   await sleep(400);
   const lite = await page.evaluate(() => ({ version: window.LRYEditorLite.VERSION, buttons: document.querySelectorAll('.lry-lite .lry-tool-btn').length, has: !!document.querySelector('.lry-lite') }));
-  ok(lite.version === '1.4.3' && lite.has, 'lite: 版本 1.4.3,已挂载');
+  ok(lite.version === '1.5.0' && lite.has, 'lite: 版本 1.5.0,已挂载');
   ok(lite.buttons === 15, 'lite: 工具栏 15 钮(' + lite.buttons + ')');
 
   ok(pageErrors.length === 0, '全程零 pageerror(' + pageErrors.slice(0, 3).join(' | ') + ')');

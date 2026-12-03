@@ -2,20 +2,13 @@
  * showdown 可用性保障(共用):loadScriptOnce 平移实现里 onload/onerror 共用
  * 同一 handler,404 也会当成功回调 —— 这里必须在回调后校验 window.showdown
  * 真实存在,否则 reject(真实页面相对路径 404 曾导致:源码栏空白 + 退出清空内容)。
- * 基址默认为包内绝对路径,页面可用 window.LRY_EDITOR_BASE 覆写。
+ * 基址见 ./base.js(按自身 script src 推断包根,页面可用 window.LRY_EDITOR_BASE 覆写)。
  */
 import { loadScriptOnce, markdownToHtml, htmlToMarkdown } from '../md-core/index.js';
+import { editorBase } from './base.js';
 
 export function showdownUrl() {
-  /* 开源包默认:dist 同级的 ../third-party/showdown.js(相对 <script src> 推断);
-     window.LRY_EDITOR_BASE 可覆写为任意绝对/相对路径 */
-  const base = (typeof window !== 'undefined' && window.LRY_EDITOR_BASE)
-    || (function () {
-      const s = typeof document !== 'undefined' && document.querySelector('script[src*="lry-editor"]');
-      if (s) { const m = /(.*)dist\//.exec(s.getAttribute('src')); if (m) return m[1]; }
-      return './';
-    })();
-  return base.replace(/\/?$/, '/') + 'third-party/showdown.js';
+  return editorBase() + 'third-party/showdown.js';
 }
 
 let cached = null;

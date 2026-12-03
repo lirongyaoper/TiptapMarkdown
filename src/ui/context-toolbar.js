@@ -15,7 +15,7 @@
  */
 import { NodeSelection } from '@tiptap/pm/state';
 import { CellSelection } from '@tiptap/pm/tables';
-import { h, dialog, field, textField, toast, fixedTopInset } from './dom.js';
+import { h, dialog, field, textField, toast, fixedTopInset, copyText } from './dom.js';
 import { ICONS } from './icons.js';
 import { DIALOGS, openImageDialog } from './dialogs.js';
 import { openColorPanel } from './color.js';
@@ -23,6 +23,9 @@ import { setCellBackground } from './table-ops.js';
 import { uploadFile } from '../upload.js';
 import { MATH_TYPES } from './math-nodeview.js';
 import { openFormulaDialog, setMathForm } from './formula.js';
+import { openBookmarkDialog, openRenameTabDialog } from './block-dialogs.js';
+import { findTabsAt } from '../extensions/tabs.js';
+import { footnoteContextAt, jumpToFootnoteDef, jumpToFootnoteRef, removeFootnoteAndRenumber } from './footnote.js';
 
 /* ---------------- 判定(纯函数) ---------------- */
 
@@ -68,16 +71,20 @@ function posOfNodeDom(ed, el) {
   return pos;
 }
 
-/** 返回 { type:'image'|'math'|'link'|'table', ...锚点信息 } 或 null */
+/** 返回 { type:'image'|'math'|'bookmark'|'footnote'|'link'|'table'|'tabs', ...锚点信息 } 或 null */
 export function resolveContext(ed) {
   const { selection } = ed.state;
   if (selection instanceof NodeSelection) {
     const name = selection.node.type.name;
     if (name === 'image') return { type: 'image', pos: selection.from };
     if (MATH_TYPES.indexOf(name) >= 0) return { type: 'math', pos: selection.from };
+    if (name === 'lryBookmark') return { type: 'bookmark', pos: selection.from, href: selection.node.attrs.href || '' };
+    if (name === 'lryFnSup') return { type: 'footnote', kind: 'ref', n: parseInt(selection.node.attrs.n, 10) || 1, pos: selection.from };
     return null;
   }
   if (selection.empty) {
+    const fn = footnoteContextAt(ed.state);
+    if (fn) return { type: 'footnote', kind: fn.kind, n: fn.n, pos: fn.pos };
     const seg = linkSegmentAt(selection.$from);
     if (seg) return { type: 'link', from: seg.from, to: seg.to, href: seg.href };
   }
@@ -85,7 +92,34 @@ export function resolveContext(ed) {
   if (tp !== null && (selection instanceof CellSelection || selection.empty)) {
     return { type: 'table', pos: tp };
   }
+  if (selection.empty) {
+    const tabs = findTabsAt(selection.$from);
+    if (tabs) return { type: 'tabs', pos: tabs.pos, active: tabs.active, count: tabs.count };
+  }
   return null;
+}
+
+/** 编辑器内大图灯箱预览(WP4):Esc / 点击遮罩 / 右上角关闭 */
+export function openImagePreview(src, caption) {
+  if (!src) return null;
+  const overlay = h('div', { class: 'lry-lightbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': '图片预览' });
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  const closeBtn = h('button', { type: 'button', class: 'lry-lightbox-close', 'aria-label': '关闭预览', title: '关闭 (Esc)', onclick: close }, '×');
+  const img = h('img', { src, alt: caption || '', class: 'lry-lightbox-img' });
+  const inner = h('div', { class: 'lry-lightbox-box' },
+    img,
+    caption ? h('div', { class: 'lry-lightbox-cap' }, caption) : null
+  );
+  overlay.appendChild(closeBtn);
+  overlay.appendChild(inner);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
+  return { close, el: overlay };
 }
 
 /* ---------------- 按钮组 ---------------- */
@@ -185,9 +219,68 @@ function imageTools(inst) {
     { label: '75%', title: '宽度 75%', active: () => sizeActive(0.75), run: () => applySize(0.75) },
     { label: '100%', title: '宽度 100%', active: () => sizeActive(1), run: () => applySize(1) },
     '|',
+    { icon: 'preview', title: '大图预览', run: () => { const n = node(); if (n && n.attrs.src) openImagePreview(n.attrs.src, n.attrs.alt || n.attrs.title || ''); } },
     { icon: 'caption', title: '说明文字', run: caption },
     { icon: 'upload', title: '替换图片', run: replace },
     { icon: 'trash', title: '删除图片', run: () => ed.chain().deleteSelection().run() }
+  ];
+}
+
+function bookmarkTools(inst, ctx) {
+  const ed = inst.editor;
+  const href = ctx.href || '';
+  return [
+    { href, label: href || '(空书签)', title: '在新标签页打开:' + href },
+    '|',
+    { icon: 'edit', title: '编辑书签', run: () => openBookmarkDialog(inst, { edit: true }) },
+    {
+      icon: 'copy', title: '复制链接', run: () => {
+        copyText(href).then(() => toast('链接已复制', 'success'), () => toast('复制失败', 'error'));
+      }
+    },
+    { icon: 'trash', title: '删除书签', run: () => ed.chain().deleteSelection().run() }
+  ];
+}
+
+function tabsTools(inst, ctx) {
+  const ed = inst.editor;
+  const info = () => findTabsAt(ed.state.selection.$from) || ctx;
+  return [
+    { label: '+ 页签', title: '新增一个页签', run: () => { const t = info(); ed.chain().focus().addTab(t.pos).run(); } },
+    {
+      icon: 'edit', title: '重命名当前页签', run: () => {
+        const t = info();
+        const tabsNode = ed.state.doc.nodeAt(t.pos);
+        const nav = tabsNode && tabsNode.firstChild;
+        const cur = nav && nav.child(t.active) ? nav.child(t.active).textContent : '';
+        openRenameTabDialog(ed, t.pos, t.active, cur);
+      }
+    },
+    '|',
+    {
+      label: '←', title: '当前页签左移', disabled: ctx.active <= 0,
+      run: () => { const t = info(); ed.chain().focus().moveTab(t.pos, t.active, -1).run(); }
+    },
+    {
+      label: '→', title: '当前页签右移', disabled: ctx.active >= ctx.count - 1,
+      run: () => { const t = info(); ed.chain().focus().moveTab(t.pos, t.active, 1).run(); }
+    },
+    '|',
+    {
+      icon: 'trash', title: '删除当前页签(至少保留 1 个)', disabled: ctx.count <= 1,
+      run: () => { const t = info(); ed.chain().focus().removeTab(t.pos, t.active).run(); }
+    }
+  ];
+}
+
+function footnoteTools(inst, ctx) {
+  const ed = inst.editor;
+  return [
+    ctx.kind === 'ref'
+      ? { label: '写定义 [' + ctx.n + ']', title: '跳到文末脚注定义', run: () => jumpToFootnoteDef(ed, ctx.n) }
+      : { label: '回引用 [' + ctx.n + ']', title: '跳回正文脚注引用', run: () => jumpToFootnoteRef(ed, ctx.n) },
+    '|',
+    { icon: 'trash', title: '删除此脚注并重排编号', run: () => removeFootnoteAndRenumber(ed, ctx.n) }
   ];
 }
 
@@ -200,13 +293,18 @@ function linkTools(inst, ctx) {
     { icon: 'edit', title: '编辑链接 (Ctrl+K)', run: () => DIALOGS.link(inst) },
     {
       icon: 'copy', title: '复制地址', run: () => {
-        const done = () => toast('地址已复制', 'success');
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(href).then(done, () => toast('复制失败', 'error'));
-        } else toast('当前环境不支持自动复制', 'error');
+        copyText(href).then(() => toast('地址已复制', 'success'), () => toast('复制失败', 'error'));
       }
     },
-    { icon: 'unlink', title: '移除链接', run: () => ed.chain().extendMarkRange('link').unsetLink().run() }
+    {
+      icon: 'unlink', title: '移除链接', run: () => {
+        const wasEmpty = ed.state.selection.empty;
+        const pos = ed.state.selection.from;
+        const chain = ed.chain().extendMarkRange('link').unsetLink();
+        if (wasEmpty) chain.setTextSelection(pos);
+        chain.run();
+      }
+    }
   ];
 }
 
@@ -256,7 +354,8 @@ function tableTools(inst) {
     '|',
     {
       icon: 'mergecells', title: '合并单元格(选中多个单元格后可合并;再点拆分)',
-      active: () => ed.state.selection instanceof CellSelection && ed.state.selection.selectedCellCount > 1,
+      active: () => ed.state.selection instanceof CellSelection
+        && ed.state.selection.$anchorCell.pos !== ed.state.selection.$headCell.pos,
       run: () => ed.chain().mergeOrSplit().run()
     },
     { icon: 'tableheader', title: '表头行开关', active: () => inHeaderRow(ed.state), run: () => ed.chain().toggleHeaderRow().run() },
@@ -291,6 +390,9 @@ function anchorRect(ed, ctx) {
 export function contextTools(inst, ctx) {
   if (ctx.type === 'image') return imageTools(inst);
   if (ctx.type === 'math') return mathTools(inst);
+  if (ctx.type === 'bookmark') return bookmarkTools(inst, ctx);
+  if (ctx.type === 'tabs') return tabsTools(inst, ctx);
+  if (ctx.type === 'footnote') return footnoteTools(inst, ctx);
   if (ctx.type === 'link') return linkTools(inst, ctx);
   return tableTools(inst);
 }
@@ -311,16 +413,23 @@ export function mountContextToolbar(inst) {
   let tools = [];
   let shown = false;
   let clickedLink = false;
-  let lastHref = null;
+  let lastSig = null;
 
   const hide = () => {
     if (shown) bar.style.display = 'none';
     shown = false;
   };
 
+  const ctxSig = (ctx) => {
+    if (ctx.type === 'link' || ctx.type === 'bookmark') return ctx.type + ':' + (ctx.href || '');
+    if (ctx.type === 'tabs') return 'tabs:' + ctx.pos + ':' + ctx.active + ':' + ctx.count;
+    if (ctx.type === 'footnote') return 'fn:' + ctx.kind + ':' + ctx.n;
+    return ctx.type;
+  };
+
   const rebuild = (ctx) => {
     ctxType = ctx.type;
-    lastHref = ctx.type === 'link' ? ctx.href : null;
+    lastSig = ctxSig(ctx);
     bar.textContent = '';
     tools = contextTools(inst, ctx);
     tools.forEach((t) => {
@@ -337,7 +446,7 @@ export function mountContextToolbar(inst) {
       } else {
         btn = h('button', {
           type: 'button', class: 'lry-bubble-btn' + (t.label ? ' lry-ctx-txt' : '') + (t.flip ? ' lry-ctx-flip' : ''),
-          title: t.title || t.label,
+          title: t.title || t.label, 'aria-label': t.title || t.label || '',
           disabled: t.disabled || false,
           onclick: (e) => {
             e.preventDefault();
@@ -388,7 +497,7 @@ export function mountContextToolbar(inst) {
       if (!(from > ctx.from && from < ctx.to)) show = false; /* 仅停在链接端点:不弹 */
     }
     if (!show) { hide(); return; }
-    if (ctx.type !== ctxType || (ctx.type === 'link' && ctx.href !== lastHref)) rebuild(ctx);
+    if (ctxSig(ctx) !== lastSig) rebuild(ctx);
     const rect = anchorRect(ed, ctx);
     if (!rect || (!rect.width && !rect.height) || rect.bottom < 0 || rect.top > window.innerHeight) { hide(); return; }
     syncActive();
@@ -398,6 +507,13 @@ export function mountContextToolbar(inst) {
 
   const onDown = (e) => { clickedLink = !!(e.target.closest && e.target.closest('a[href]')); };
   const onDblClick = (e) => {
+    /* 书签卡片:双击打开编辑对话框 */
+    const bm = e.target.closest && e.target.closest('.lry-bookmark');
+    if (bm && inst.options.readonly !== true && ed.view.dom.contains(bm)) {
+      const pos = posOfNodeDom(ed, bm);
+      if (pos !== null) { ed.chain().setNodeSelection(pos).run(); openBookmarkDialog(inst, { edit: true }); }
+      return;
+    }
     /* 公式:双击进入公式对话框(KaTeX 渲染后的内部结构任意一处双击均可) */
     const math = e.target.closest && e.target.closest('.lry-math');
     if (math && inst.options.readonly !== true && ed.view.dom.contains(math)) {
@@ -437,6 +553,10 @@ export function mountContextToolbar(inst) {
     isMathSelected: () => {
       const c = resolveContext(ed);
       return !!(c && c.type === 'math' && ed.isFocused);
+    },
+    isNodeBarSelected: () => {
+      const c = resolveContext(ed);
+      return !!(c && (c.type === 'image' || c.type === 'math' || c.type === 'bookmark' || (c.type === 'footnote' && c.kind === 'ref')) && ed.isFocused);
     }
   };
   return () => {

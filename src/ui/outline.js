@@ -17,6 +17,59 @@ export const OutlinePanel = Extension.create({
     const editor = this.editor;
     /* 折叠集合:posSet(标题 pos → true) */
     let folded = new Set();
+    /* 面板同步:声明必须放在 return 之前——放在 return 之后会因不可达被压缩器删掉声明,
+       真实浏览器里每次事务都抛 ReferenceError(jsdom 非严格模式下会静默创建全局变量而掩盖问题) */
+    let lastSig = null;
+    function syncPanel(force) {
+      if (!editor.storage.__outlinePanelEl) { lastSig = null; return; }
+      const list = editor.storage.__outlinePanelEl.querySelector('.lry-outline-list');
+      if (!list) return;
+      const f = (foldKey.getState(editor.state) || { folded: new Set() }).folded;
+      const rows = [];
+      let sig = '';
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== 'heading') return;
+        const lv = node.attrs.level || 1;
+        const txt = node.textContent || ('H' + lv);
+        const isFolded = f.has(pos);
+        rows.push({ pos, lv, txt, isFolded });
+        sig += pos + ':' + lv + ':' + (isFolded ? '1' : '0') + ':' + txt + '\n';
+      });
+      if (!force && sig === lastSig) return;
+      lastSig = sig;
+      list.innerHTML = '';
+      rows.forEach(({ pos, lv, txt, isFolded }) => {
+        const row = document.createElement('div');
+        row.className = 'lry-outline-row lry-outline-l' + lv;
+        const arrow = document.createElement('button');
+        arrow.type = 'button';
+        arrow.className = 'lry-outline-arrow' + (isFolded ? ' lry-outline-arrow-folded' : '');
+        arrow.setAttribute('aria-label', isFolded ? '展开该节' : '折叠该节');
+        arrow.setAttribute('aria-expanded', isFolded ? 'false' : 'true');
+        arrow.textContent = isFolded ? '▶' : '▼';
+        const toggle = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          editor.view.dispatch(editor.state.tr.setMeta(foldKey, { toggle: pos }));
+        };
+        arrow.addEventListener('click', toggle);
+
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'lry-outline-item';
+        item.textContent = txt;
+        item.addEventListener('click', (e) => {
+          e.preventDefault();
+          editor.chain().focus().setTextSelection(pos + 1).scrollIntoView().run();
+        });
+        row.appendChild(arrow);
+        row.appendChild(item);
+        list.appendChild(row);
+      });
+      if (!rows.length) {
+        list.innerHTML = '<div class="lry-outline-empty">文档暂无标题(输入 # 空格 创建)</div>';
+      }
+    }
     return [
       new Plugin({
         key: foldKey,
@@ -32,13 +85,17 @@ export const OutlinePanel = Extension.create({
               return { folded: s };
             }
             if (meta && meta.clear) { folded = new Set(); return { folded: new Set() }; }
-            /* 文档变化:按 node id 语义这里用 pos,文档变更后 pos 失效——用 tr.mapping 映射 */
+            /* 文档变化:用 tr.mapping 映射原标题位置,并用 nodeAt(m) 确认该位置仍是标题
+               (旧实现用 $m.parent.type 判定,但 pos 在顶层块前,$m.parent 恒为 doc → 一编辑全展开) */
             if (tr.docChanged && value.folded.size) {
               const s = new Set();
+              const max = tr.doc.content.size;
               value.folded.forEach((p) => {
                 const m = tr.mapping.map(p, -1);
-                const $m = tr.doc.resolve(Math.max(0, m));
-                if ($m.parent.type.name.startsWith('heading')) s.add(m);
+                if (m >= 0 && m < max) {
+                  const n = tr.doc.nodeAt(m);
+                  if (n && n.type.name === 'heading') s.add(m);
+                }
               });
               folded = s;
               return { folded: s };
@@ -77,40 +134,6 @@ export const OutlinePanel = Extension.create({
       })
     ];
 
-    function syncPanel() {
-      if (!editor.storage.__outlinePanelEl) return;
-      const list = editor.storage.__outlinePanelEl.querySelector('.lry-outline-list');
-      if (!list) return;
-      list.innerHTML = '';
-      const f = (foldKey.getState(editor.state) || { folded: new Set() }).folded;
-      editor.state.doc.descendants((node, pos) => {
-        if (node.type.name !== 'heading') return;
-        const lv = node.attrs.level || 1;
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'lry-outline-item lry-outline-l' + lv;
-        item.textContent = node.textContent || ('H' + lv);
-        item.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          editor.chain().focus().setTextSelection(pos + 1).scrollIntoView().run();
-        });
-        /* 折叠小箭头 */
-        const arrow = document.createElement('span');
-        arrow.className = 'lry-outline-arrow' + (f.has(pos) ? ' lry-outline-arrow-folded' : '');
-        arrow.textContent = f.has(pos) ? '▶' : '▼';
-        arrow.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const mapped = f.has(pos) ? pos : pos;
-          editor.view.dispatch(editor.state.tr.setMeta(foldKey, { toggle: mapped }));
-        });
-        item.prepend(arrow);
-        list.appendChild(item);
-      });
-      if (!list.children.length) {
-        list.innerHTML = '<div class="lry-outline-empty">文档暂无标题(输入 # 空格 创建)</div>';
-      }
-    }
   }
 });
 
@@ -122,24 +145,29 @@ export function mountOutlinePanel(inst) {
 
   const panel = document.createElement('div');
   panel.className = 'lry-outline-panel';
-  panel.innerHTML = '<div class="lry-outline-head">大纲<span class="lry-outline-tip">点击跳转/箭头折叠</span></div><div class="lry-outline-list"></div>';
+  panel.innerHTML = '<div class="lry-outline-head"><span>大纲</span><span class="lry-outline-tip">点击跳转/箭头折叠</span><button type="button" class="lry-outline-close" aria-label="关闭大纲" title="关闭大纲">×</button></div><div class="lry-outline-list"></div>';
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'lry-status-btn';
   btn.textContent = '大纲';
   const KEY = 'lry-editor-outline-on';
-  let on = localStorage.getItem(KEY) === '1';
+  let on = false;
+  try { on = localStorage.getItem(KEY) === '1'; } catch (e) { on = false; }
   const apply = () => {
     panel.classList.toggle('lry-outline-on', on);
     btn.classList.toggle('lry-status-btn-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     inst.editor.storage.__outlinePanelEl = on ? panel : null;
     if (on) inst.editor.view.dispatch(inst.editor.state.tr.setMeta('noop', 1)); /* 触发同步 */
   };
-  btn.addEventListener('click', () => {
-    on = !on;
-    localStorage.setItem(KEY, on ? '1' : '0');
+  const setOpen = (next) => {
+    on = !!next;
+    try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
     apply();
-  });
+  };
+  btn.addEventListener('click', () => setOpen(!on));
+  const closeBtn = panel.querySelector('.lry-outline-close');
+  if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
   st.prepend(btn);
   wrap.appendChild(panel);
   apply();

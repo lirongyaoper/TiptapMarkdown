@@ -1,11 +1,12 @@
 /**
  * Mermaid 懒加载与渲染(画板 NodeView 用;2026-11-24 自 ui/mermaid-view.js 抽出)。
- * 默认加载随包的 third-party/mermaid.min.js;宿主页可用 window.LRY_EDITOR_BASE 覆写包根。
+ * 默认加载随包的 third-party/mermaid.min.js;包根取址见 md/base.js,宿主页可用 window.LRY_EDITOR_BASE 覆写。
  * 与 showdown/katex/highlight 同策略:文档里出现画板才加载。
  * 初始化配置只有一份(diagram/layout-core.js 的 MERMAID_INIT):前台渲染器加载同一个文件的独立构建,
  * 两边用同一套主题——配置各写一份的话,迟早会不一样,"编辑器里看到的 = 发布后的"就不成立了。
  */
 import { MERMAID_INIT } from '../diagram/layout-core.js';
+import { editorBase } from '../md/base.js';
 
 let loading = null;
 let queue = Promise.resolve();
@@ -17,10 +18,7 @@ export function ensureMermaidLib() {
     return Promise.resolve();
   }
   if (loading) return loading;
-  const script = document.querySelector('script[src*="lry-editor"]');
-  const match = script ? /(.*)dist\//.exec(script.getAttribute('src')) : null;
-  const base = window.LRY_EDITOR_BASE || (match ? match[1] : './');
-  const url = base.replace(/\/?$/, '/') + 'third-party/mermaid.min.js';
+  const url = editorBase() + 'third-party/mermaid.min.js';
   loading = new Promise((resolve, reject) => {
     const s = document.createElement('script');
     s.src = url;
@@ -28,7 +26,10 @@ export function ensureMermaidLib() {
       if (window.mermaid) {
         window.mermaid.initialize(MERMAID_INIT);
         resolve();
-      } else reject(new Error('mermaid 加载异常'));
+      } else {
+        loading = null;
+        reject(new Error('mermaid 加载异常'));
+      }
     };
     s.onerror = () => { loading = null; reject(new Error('mermaid 加载失败:' + url)); };
     document.head.appendChild(s);

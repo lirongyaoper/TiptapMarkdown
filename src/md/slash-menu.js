@@ -9,7 +9,11 @@
  * - 面板原地重绘不闪;对话框入口按编辑器实例触发(多编辑器页面不再误开第一个实例)
  */
 import { h, toast, fixedTopInset, rememberPopoverPlace } from '../ui/dom.js';
+import { DIALOGS } from '../ui/dialogs.js';
+import { openEmojiPicker } from '../ui/emoji.js';
 import { openFormulaDialog } from '../ui/formula.js';
+import { openBookmarkDialog } from '../ui/block-dialogs.js';
+import { insertFootnote } from '../ui/footnote.js';
 import { insertDiagram } from '../ui/mermaid-view.js';
 import { STARTER } from '../diagram/kind.js';
 
@@ -26,8 +30,14 @@ const MERMAID = {
 const CARD = (tp, text) => (ed) => ed.chain().focus()
   .insertContent('<blockquote class="lry-card lry-card-' + tp + '"><p>' + text + '</p></blockquote>').run();
 const STATUS = (tp, text) => (ed) => ed.chain().focus().insertStatus(tp, text).run();
-/* 触发本实例工具栏上的对话框入口;该按钮不在当前预设里则提示 */
-const TOOL = (cmd) => (ed, inst) => {
+/* 直接调对话框/弹层(不依赖工具栏是否存在该按钮,mini 预设与自定义工具栏下同样可用) */
+const TOOL = (cmd) => (_ed, inst) => {
+  if (cmd === 'emotion') {
+    const btn = inst.wrapper.querySelector('[data-cmd=emotion]');
+    openEmojiPicker(btn, inst);
+    return;
+  }
+  if (DIALOGS[cmd]) { DIALOGS[cmd](inst); return; }
   const btn = inst.wrapper.querySelector('[data-cmd=' + cmd + ']');
   if (btn) btn.click();
   else toast('当前工具栏配置未启用该功能', 'error');
@@ -59,6 +69,7 @@ export function buildGroups() {
     ]],
     ['基础卡片', [
       { label: '附件卡', hint: '📎', alias: 'file attachment fujian wj', run: TOOL('attachment') },
+      { label: '书签卡片', hint: '🔖', alias: 'bookmark linkcard card shuqian sq wangye', run: (_ed, inst) => openBookmarkDialog(inst) },
       { label: '状态卡·进行中', alias: 'status info zhuangtai jinxingzhong', run: STATUS('info', '进行中') },
       { label: '状态卡·已完成', alias: 'status ok done zhuangtai wancheng', run: STATUS('ok', '已完成') },
       { label: '状态卡·待办', alias: 'status warn todo zhuangtai daiban', run: STATUS('warn', '待办') },
@@ -71,6 +82,7 @@ export function buildGroups() {
       { label: '高亮块·警示', alias: 'callout warning card gaoliangkuai jingshi', run: CARD('warning', '警示内容') },
       { label: '高亮块·危险', alias: 'callout danger card gaoliangkuai weixian', run: CARD('danger', '危险内容') },
       { label: '折叠块', alias: 'fold details collapse zhedie', run: (ed) => ed.chain().focus().insertFold().run() },
+      { label: '选项卡', hint: 'tabs', alias: 'tabs tab xuanxiangka biaoqianye xxk', run: (ed) => ed.chain().focus().insertTabs().run() },
       { label: '两栏布局', hint: '▦', alias: 'columns 2col fenlan lianglan', run: (ed) => ed.chain().focus().insertCols(2).run() },
       { label: '三栏布局', hint: '▦', alias: 'columns 3col fenlan sanlan', run: (ed) => ed.chain().focus().insertCols(3).run() },
       { label: '目录', hint: '[TOC]', alias: 'toc mulu', run: (ed) => ed.chain().focus().insertContent('<p class="lry-toc">[TOC]</p>').run() }
@@ -95,6 +107,7 @@ export function buildGroups() {
       { label: '今日日期', hint: 'date', alias: 'date riqi', run: (ed) => ed.chain().focus().insertContent(day()).run() },
       { label: '当前时间', hint: 'time', alias: 'time shijian', run: (ed) => ed.chain().focus().insertContent(clock()).run() },
       { label: '链接', hint: 'Ctrl+K', alias: 'link url lianjie', run: TOOL('link') },
+      { label: '脚注', hint: '[^1]', alias: 'footnote fn jiaozhu jz', run: (ed) => insertFootnote(ed) },
       { label: '表情', hint: '☺', alias: 'emoji biaoqing', run: TOOL('emotion') },
       { label: '锚点', alias: 'anchor maodian', run: TOOL('anchor') },
       { label: '特殊字符', alias: 'special char zifu', run: TOOL('spechars') },
@@ -211,7 +224,17 @@ export function mountSlashMenu(inst) {
 
   const mark = () => {
     if (!listEl) return;
-    [...listEl.children].forEach((c, i) => c.classList.toggle('lry-menu-active', i === activeIdx));
+    let activeId = '';
+    [...listEl.children].forEach((c, i) => {
+      const on = i === activeIdx;
+      c.classList.toggle('lry-menu-active', on);
+      if (c.getAttribute('role') === 'option') {
+        c.setAttribute('aria-selected', on ? 'true' : 'false');
+        if (on && c.id) activeId = c.id;
+      }
+    });
+    if (activeId) listEl.setAttribute('aria-activedescendant', activeId);
+    else listEl.removeAttribute('aria-activedescendant');
     const cur = listEl.children[activeIdx];
     if (cur && cur.scrollIntoView) {
       try { cur.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 无实现环境忽略 */ }
@@ -252,11 +275,14 @@ export function mountSlashMenu(inst) {
     } else {
       matched.forEach((m) => items.push(m));
     }
-    listEl = h('div', { class: 'lry-slash-list' });
+    listEl = h('div', { class: 'lry-slash-list', role: 'listbox', 'aria-label': '插入命令' });
     if (!items.length) listEl.appendChild(h('div', { class: 'lry-menu-item lry-menu-disabled' }, '无匹配项'));
     items.forEach((entry, i) => {
       listEl.appendChild(h('button', {
         type: 'button',
+        id: 'lry-slash-opt-' + i,
+        role: 'option',
+        'aria-selected': i === activeIdx ? 'true' : 'false',
         class: 'lry-menu-item lry-slash-item',
         onmouseenter: () => { if (activeIdx !== i) { activeIdx = i; mark(); } },
         onclick: (e) => { e.preventDefault(); pick(i); }

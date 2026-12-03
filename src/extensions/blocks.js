@@ -127,21 +127,19 @@ export const LryHeading = Heading.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
-      miscStyle: {
-        default: null,
-        parseHTML: (el) => {
-          const style = styleToObj(el.getAttribute('style'));
-          delete style['text-align'];
-          const s = objToStyle(style);
-          return s || null;
-        }
-      },
-      align: {
-        default: null,
-        parseHTML: (el) => styleToObj(el.getAttribute('style'))['text-align'] || null,
-        renderHTML: (attrs) => (attrs.align ? { style: 'text-align:' + attrs.align } : {})
-      }
+      ...blockAttrSpecs()
     };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const hasLevel = this.options.levels.includes(node.attrs.level);
+    const level = hasLevel ? node.attrs.level : this.options.levels[0];
+    const style = renderBlockStyle(node.attrs);
+    const attrs = { ...HTMLAttributes };
+    if (style) attrs.style = style;
+    else delete attrs.style;
+    if (node.attrs.cls) attrs.class = node.attrs.cls;
+    else delete attrs.class;
+    return ['h' + level, attrs, 0];
   }
 });
 

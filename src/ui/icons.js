@@ -99,5 +99,7 @@ export const ICONS = {
   external: S('<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
   caption: S('<rect x="3" y="4" width="18" height="14" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m21 16-5-5-9 7"/><path d="M4 21h16"/>'),
   tableheader: S('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18" stroke-width="3.2"/><path d="M9 10v10"/>'),
-  stats: S('<path d="M4 20v-6M10 20V6M16 20v-9"/><path d="M3 20h18"/>')
+  stats: S('<path d="M4 20v-6M10 20V6M16 20v-9"/><path d="M3 20h18"/>'),
+  /* v1.5.0 专注写作模式 */
+  focus: S('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>')
 };

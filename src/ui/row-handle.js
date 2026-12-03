@@ -14,17 +14,78 @@
  * 空段落并落光标。见 ui/insert-slot.js。
  */
 import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection, NodeSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { DOMSerializer } from '@tiptap/pm/model';
-import { h, popover, closePopover, toast } from './dom.js';
+import { h, popover, closePopover, toast, copyText } from './dom.js';
+import { DIALOGS } from './dialogs.js';
 import { openEmojiPicker } from './emoji.js';
 import { openFormulaDialog } from './formula.js';
+import { openBookmarkDialog } from './block-dialogs.js';
+import { insertFootnote } from './footnote.js';
 import { isBlankParagraph, slotRange, settleAfterBlock } from './insert-slot.js';
 import { focusDiagramAt } from './mermaid-view.js';
 import { STARTER } from '../diagram/kind.js';
 
 const rowKey = new PluginKey('lryRowHandle');
+
+/* 顶层块按索引查起点偏移 */
+function topBlockOffset(doc, idx) {
+  let off = 0;
+  for (let i = 0; i < idx && i < doc.childCount; i++) off += doc.child(i).nodeSize;
+  return off;
+}
+
+/* 光标所在顶层块索引 */
+export function topBlockIndexAt($pos) {
+  if (!$pos || $pos.depth < 1) return -1;
+  return $pos.index(0);
+}
+
+/**
+ * 顶层块重排(单事务 = 一步撤销):把第 fromIndex 个顶层块移到第 toIndex 个块之前
+ * (toIndex === doc.childCount 表示移到文末)。不改变其它块,越界或原地不动返回 false。
+ */
+export function moveTopBlock(ed, fromIndex, toIndex) {
+  const { state } = ed;
+  const doc = state.doc;
+  const count = doc.childCount;
+  if (fromIndex < 0 || fromIndex >= count) return false;
+  if (toIndex < 0 || toIndex > count) return false;
+  if (toIndex === fromIndex || toIndex === fromIndex + 1) return false;
+  const node = doc.child(fromIndex);
+  const fromPos = topBlockOffset(doc, fromIndex);
+  const fromEnd = fromPos + node.nodeSize;
+  const targetPos = toIndex === count ? doc.content.size : topBlockOffset(doc, toIndex);
+  const tr = state.tr;
+  tr.delete(fromPos, fromEnd);
+  const mapped = tr.mapping.map(targetPos);
+  tr.insert(mapped, node);
+  if (node.isAtom || node.isLeaf) {
+    try { tr.setSelection(NodeSelection.create(tr.doc, mapped)); } catch (e) { tr.setSelection(TextSelection.near(tr.doc.resolve(mapped))); }
+  } else {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(mapped + 1)));
+  }
+  tr.scrollIntoView();
+  ed.view.dispatch(tr);
+  return true;
+}
+
+/** 复制当前顶层块并插入在其正下方(单事务可一次撤销) */
+export function duplicateTopBlock(ed, blockPos, node) {
+  if (!node || typeof blockPos !== 'number') return false;
+  const endPos = blockPos + node.nodeSize;
+  const copy = node.copy(node.content);
+  const tr = ed.state.tr.insert(endPos, copy);
+  if (copy.isAtom || copy.isLeaf) {
+    try { tr.setSelection(NodeSelection.create(tr.doc, endPos)); } catch (e) { /* ignore */ }
+  } else {
+    tr.setSelection(TextSelection.near(tr.doc.resolve(endPos + 1)));
+  }
+  tr.scrollIntoView();
+  ed.view.dispatch(tr);
+  return true;
+}
 
 /* 高亮块四色 */
 const CARDS = [['info', '信息'], ['success', '成功'], ['warning', '警示'], ['danger', '危险']];
@@ -132,8 +193,79 @@ export const RowHandle = Extension.create({
   onCreate() { this._stopHandleWatch = watchHandleMode(this.editor); },
   onDestroy() { if (this._stopHandleWatch) { this._stopHandleWatch(); this._stopHandleWatch = null; } },
 
+  addKeyboardShortcuts() {
+    const moveDir = (dir) => {
+      if (this.editor.view.composing || !this.editor.isEditable) return false;
+      const idx = topBlockIndexAt(this.editor.state.selection.$from);
+      if (idx < 0) return false;
+      const to = dir < 0 ? idx - 1 : idx + 2;
+      return moveTopBlock(this.editor, idx, to);
+    };
+    return {
+      'Alt-ArrowUp': () => moveDir(-1),
+      'Alt-ArrowDown': () => moveDir(1)
+    };
+  },
+
   addProseMirrorPlugins() {
     const editor = this.editor;
+    /* 拖拽状态:记录源顶层块索引与目标落点线 DOM */
+    let dragFrom = -1;
+    let dropTo = -1;
+    let dropLine = null;
+
+    const clearDrop = () => {
+      dragFrom = -1;
+      dropTo = -1;
+      if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
+      dropLine = null;
+    };
+
+    const resolveBlockFromBtn = (view, el) => {
+      let pos = null;
+      try { pos = view.posAtDOM(el); } catch (err) { pos = null; }
+      if (pos === null || pos < 0 || pos > view.state.doc.content.size) return null;
+      const cur = view.state.doc.nodeAt(Math.min(pos, Math.max(0, view.state.doc.content.size - 1)));
+      let blockPos = pos, block = cur;
+      if (!block) {
+        const $p = view.state.doc.resolve(Math.max(0, Math.min(pos, view.state.doc.content.size)));
+        if ($p.depth < 1) return null;
+        block = $p.node(1);
+        blockPos = $p.before(1);
+      }
+      if (!block || block === view.state.doc) return null;
+      /* 计算该顶层块在 doc 中的索引 */
+      let idx = -1, off = 0;
+      for (let i = 0; i < view.state.doc.childCount; i++) {
+        if (off === blockPos) { idx = i; break; }
+        off += view.state.doc.child(i).nodeSize;
+      }
+      return { blockPos, block, idx };
+    };
+
+    const computeDropTarget = (view, clientY) => {
+      const doc = view.state.doc;
+      let off = 0;
+      let bestIdx = doc.childCount;
+      let bestY = null;
+      const domRect = view.dom.getBoundingClientRect();
+      for (let i = 0; i < doc.childCount; i++) {
+        const n = doc.child(i);
+        const dom = view.nodeDOM(off);
+        off += n.nodeSize;
+        if (!dom || typeof dom.getBoundingClientRect !== 'function') continue;
+        const r = dom.getBoundingClientRect();
+        const mid = r.top + r.height / 2;
+        if (clientY < mid) {
+          bestIdx = i;
+          bestY = r.top;
+          break;
+        }
+        bestY = r.bottom;
+      }
+      return { idx: bestIdx, y: bestY !== null ? bestY : domRect.bottom, left: domRect.left, width: domRect.width };
+    };
+
     return [
       new Plugin({
         key: rowKey,
@@ -144,8 +276,31 @@ export const RowHandle = Extension.create({
             const editable = editor.isEditable !== false;
             const count = state.doc.childCount;
             state.doc.forEach((node, offset, index) => {
-              /* 不给这些块挂行柄 */
+              /* 不给分页符挂行柄 */
               if (node.type.name === 'lryPageBreak') return;
+              if (editable) {
+                decos.push(Decoration.widget(offset, (view) => {
+                  const drag = document.createElement('button');
+                  drag.type = 'button';
+                  drag.className = 'lry-row-drag';
+                  drag.draggable = true;
+                  drag.title = '拖拽重排块 (Alt+↑/↓)';
+                  drag.setAttribute('aria-label', '拖拽移动当前块');
+                  drag.textContent = '⋮⋮';
+                  drag.addEventListener('dragstart', (e) => {
+                    const hit = resolveBlockFromBtn(view, drag);
+                    if (!hit || hit.idx < 0) { e.preventDefault(); return; }
+                    dragFrom = hit.idx;
+                    dropTo = hit.idx;
+                    if (e.dataTransfer) {
+                      e.dataTransfer.effectAllowed = 'move';
+                      try { e.dataTransfer.setData('text/lry-block', String(hit.idx)); } catch (err) { /* ignore */ }
+                    }
+                  });
+                  drag.addEventListener('dragend', clearDrop);
+                  return drag;
+                }, { side: -2, ignoreSelection: true }));
+              }
               decos.push(Decoration.widget(offset, (view) => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
@@ -153,31 +308,52 @@ export const RowHandle = Extension.create({
                 /* 文末待写行的行柄常显(非悬停才出现),让"下一行"始终可见可点 */
                 if (waiting && editable && index === count - 1) btn.classList.add('lry-row-handle-next');
                 btn.title = '行操作';
+                btn.setAttribute('aria-label', '行操作菜单');
                 btn.textContent = '+';
-                btn.addEventListener('mousedown', (e) => {
+                const trigger = (e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  /* 实时反查:decoration key 会在 doc 变化时复用 DOM,
-                     闭包捕获的 node/pos 可能过期(曾致删除后串块) */
-                  let pos = null;
-                  try { pos = view.posAtDOM(btn); } catch (err) { pos = null; }
-                  if (pos === null || pos < 0 || pos > view.state.doc.content.size) return;
-                  const cur = view.state.doc.nodeAt(Math.min(pos, view.state.doc.content.size - 1));
-                  /* widget(side:-1)位于顶层块前:posAtDOM 回落该块 pos */
-                  let blockPos = pos, block = cur;
-                  if (!block) {
-                    const $p = view.state.doc.resolve(Math.max(0, Math.min(pos, view.state.doc.content.size)));
-                    block = $p.parent;
-                    blockPos = $p.before($p.depth);
-                  }
-                  if (!block || block === view.state.doc) return;
-                  openMenu(editor, btn, blockPos, block);
+                  const hit = resolveBlockFromBtn(view, btn);
+                  if (!hit) return;
+                  openMenu(editor, btn, hit.blockPos, hit.block, hit.idx);
+                };
+                btn.addEventListener('mousedown', trigger);
+                btn.addEventListener('keydown', (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') trigger(e);
                 });
                 return btn;
               }, { side: -1, ignoreSelection: true }));
             });
             if (!waiting && editable && count) decos.push(nextLineWidget(state.doc.content.size));
             return DecorationSet.create(state.doc, decos);
+          },
+          handleDOMEvents: {
+            dragover(view, event) {
+              if (dragFrom < 0) return false;
+              event.preventDefault();
+              if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+              const target = computeDropTarget(view, event.clientY);
+              dropTo = target.idx;
+              if (!dropLine) {
+                dropLine = document.createElement('div');
+                dropLine.className = 'lry-drop-line';
+                document.body.appendChild(dropLine);
+              }
+              dropLine.style.top = Math.round(target.y) + 'px';
+              dropLine.style.left = Math.round(target.left + 8) + 'px';
+              dropLine.style.width = Math.max(80, Math.round(target.width - 16)) + 'px';
+              return true;
+            },
+            drop(view, event) {
+              if (dragFrom < 0) return false;
+              event.preventDefault();
+              event.stopPropagation();
+              const from = dragFrom;
+              const to = dropTo >= 0 ? dropTo : computeDropTarget(view, event.clientY).idx;
+              clearDrop();
+              moveTopBlock(editor, from, to);
+              return true;
+            }
           }
         }
       })
@@ -185,9 +361,11 @@ export const RowHandle = Extension.create({
   }
 });
 
-function openMenu(editor, anchor, pos, node) {
+function openMenu(editor, anchor, pos, node, idx) {
   const ed = editor;
   const endPos = pos + node.nodeSize;
+  const count = ed.state.doc.childCount;
+  const blockIdx = typeof idx === 'number' ? idx : -1;
 
   /* 选区置整块(命令链作用于选区),返回 chain */
   const selectBlock = () => ed.chain().focus().setTextSelection({ from: pos + 1, to: endPos - 1 });
@@ -275,15 +453,15 @@ function openMenu(editor, anchor, pos, node) {
     node.type.name === 'lryFold' ? I(node.attrs.open === false ? '展开折叠块' : '收起折叠块', () => ed.chain().focus().setTextSelection(pos + 2).toggleFold().run()) : null,
 
     G('操作'),
-    I('复制行', async () => {
-      try {
-        await navigator.clipboard.writeText(nodeText());
-        toast('已复制该行', 'success');
-      } catch (e) { toast('复制失败:' + e.message, 'error'); }
+    blockIdx > 0 ? I('上移块', () => moveTopBlock(ed, blockIdx, blockIdx - 1), 'Alt+↑') : null,
+    blockIdx >= 0 && blockIdx < count - 1 ? I('下移块', () => moveTopBlock(ed, blockIdx, blockIdx + 2), 'Alt+↓') : null,
+    I('创建副本', () => duplicateTopBlock(ed, pos, node)),
+    I('复制行', () => {
+      copyText(nodeText()).then(() => toast('已复制该行', 'success'), () => toast('复制失败', 'error'));
       ed.chain().focus().setTextSelection(pos + 1).run();
     }),
-    I('剪切行', async () => {
-      try { await navigator.clipboard.writeText(nodeText()); } catch (e) { /* 剪切仍执行 */ }
+    I('剪切行', () => {
+      copyText(nodeText()).catch(() => {});
       const tr = ed.state.tr.delete(pos, endPos);
       ed.view.dispatch(tr);
       toast('已剪切', 'success');
@@ -295,8 +473,21 @@ function openMenu(editor, anchor, pos, node) {
     I('减少缩进', () => indentRow(ed, pos, node, -1)),
 
     G('插入'),
-    I('图片', () => triggerToolbar(ed, 'insertimage')),
-    I('附件卡', () => triggerToolbar(ed, 'attachment')),
+    I('图片', () => openDialogDirect(ed, 'insertimage')),
+    I('附件卡', () => openDialogDirect(ed, 'attachment')),
+    I('书签卡片', () => { const inst = ed.lryInst; if (inst) openBookmarkDialog(inst); }),
+    I('选项卡', () => putBlock(ed.schema.nodes.lryTabs.create(null, [
+      ed.schema.nodes.lryTabsNav.create(null, [
+        ed.schema.nodes.lryTab.create({ active: true }, ed.schema.text('标签一')),
+        ed.schema.nodes.lryTab.create({ active: false }, ed.schema.text('标签二'))
+      ]),
+      ed.schema.nodes.lryTabpane.create(null, [ed.schema.nodes.paragraph.create()]),
+      ed.schema.nodes.lryTabpane.create(null, [ed.schema.nodes.paragraph.create()])
+    ]))),
+    I('脚注', () => {
+      ed.chain().focus().setTextSelection(isBlank || node.type.name === 'paragraph' ? pos + node.nodeSize - 1 : endPos).run();
+      insertFootnote(ed);
+    }),
     /* 状态卡是行内胶囊:段落 → 追加到本行文字末尾(光标落行内。此前落在块边界上,是个越界的
        非法光标位置);其余块沿用"其后最近文本处" */
     I('状态卡', () => ed.chain().focus()
@@ -315,7 +506,7 @@ function openMenu(editor, anchor, pos, node) {
   popover(anchor, menu, { className: 'lry-row-pop' });
 }
 
-/* 行缩进:列表项 sink/lift;段落 indentLeft ±2em */
+/* 行缩进:列表项 sink/lift;段落/标题 indentLeft ±2em */
 function indentRow(ed, pos, node, dir) {
   const $p = ed.state.doc.resolve(pos + 1);
   let inList = false;
@@ -343,12 +534,14 @@ function indentRow(ed, pos, node, dir) {
       ...node.attrs, indentLeft: next > 0 ? next + 'em' : null
     }));
   } else {
-    toast(dir > 0 ? '该类型块不支持缩进' : '该类型块不支持缩进', 'error');
+    toast('该类型块不支持缩进', 'error');
   }
 }
 
-/* 触发工具栏既有对话框(图片/附件),找当前编辑器实例的工具栏按钮 */
-function triggerToolbar(ed, cmd) {
+/* 直接调对话框(不依赖工具栏是否存在该按钮,mini 预设与自定义工具栏下同样可用) */
+function openDialogDirect(ed, cmd) {
+  const inst = ed.lryInst;
+  if (inst && DIALOGS[cmd]) { DIALOGS[cmd](inst); return; }
   const wrapper = ed.view.dom.closest('.lry-editor');
   const btn = wrapper && wrapper.querySelector('[data-cmd=' + cmd + ']');
   if (btn) btn.click();

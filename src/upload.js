@@ -27,6 +27,9 @@ export async function catchImages(sources, inst = null, signal) {
   return adapter.catch(sources, signal);
 }
 
+/* 拖拽/粘贴上传时的图片嗅探 */
 export function isImageFile(f) {
-  return f && (f.type.startsWith('image/') || /\.(png|jpe?g|gif|bmp|webp|avif|svg)$/i.test(f.name || ''));
+  if (!f) return false;
+  const type = f.type || '';
+  return type.indexOf('image/') === 0 || /\.(png|jpe?g|gif|bmp|webp|avif|svg)$/i.test(f.name || '');
 }

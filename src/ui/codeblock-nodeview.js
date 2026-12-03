@@ -5,7 +5,7 @@
  * 本视图只负责按 brush class 给外壳挂主题类(theme-xxx)以匹配前台配色。
  */
 import { CODE_LANGS } from '../config.js';
-import { h, popover, closePopover } from './dom.js';
+import { h, popover, closePopover, copyText } from './dom.js';
 import { parseBrushClass, buildBrushClass } from '../extensions/brush.js';
 import { themeClass } from './code-highlight.js';
 
@@ -23,14 +23,45 @@ export function codeBlockNodeView() {
     const box = document.createElement('div');
     const bar = document.createElement('div');
     bar.className = 'lry-codebar';
-    const langBtn = h('button', { type: 'button', class: 'lry-codebar-lang', title: '点击切换语言' });
-    const copy = h('button', { type: 'button', class: 'lry-codebar-copy' });
-    copy.textContent = '复制';
-    copy.addEventListener('mousedown', (e) => {
+    const langBtn = h('button', { type: 'button', class: 'lry-codebar-lang', title: '点击切换语言', 'aria-label': '切换代码语言' });
+    const titleIn = h('input', {
+      type: 'text', class: 'lry-codebar-title', placeholder: '文件名(可选)', title: '代码块标题/文件名',
+      'aria-label': '代码块文件名', spellcheck: 'false', maxlength: '80'
+    });
+    const commitTitle = () => {
+      const p = nodePos(view.state.doc);
+      if (p === null) return;
+      const n = view.state.doc.nodeAt(p);
+      const val = titleIn.value.trim() || null;
+      if ((n.attrs.title || null) === val) return;
+      view.dispatch(view.state.tr.setNodeMarkup(p, undefined, { ...n.attrs, title: val }));
+    };
+    titleIn.addEventListener('blur', commitTitle);
+    titleIn.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); commitTitle(); view.focus(); }
+    });
+    titleIn.addEventListener('mousedown', (e) => e.stopPropagation());
+
+    const wrapBtn = h('button', { type: 'button', class: 'lry-codebar-btn', title: '自动换行开关', 'aria-label': '自动换行' }, '换行');
+    wrapBtn.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    wrapBtn.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
-      const text = node.textContent;
-      if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => {
+      const p = nodePos(view.state.doc);
+      if (p === null) return;
+      const n = view.state.doc.nodeAt(p);
+      view.dispatch(view.state.tr.setNodeMarkup(p, undefined, { ...n.attrs, wrap: !n.attrs.wrap }));
+    });
+
+    const copy = h('button', { type: 'button', class: 'lry-codebar-copy', 'aria-label': '复制代码' }, '复制');
+    copy.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    copy.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      copyText(node.textContent).then(() => {
         copy.textContent = '已复制';
+        setTimeout(() => { copy.textContent = '复制'; }, 1200);
+      }, () => {
+        copy.textContent = '复制失败';
         setTimeout(() => { copy.textContent = '复制'; }, 1200);
       });
     });
@@ -90,6 +121,11 @@ export function codeBlockNodeView() {
       else openLangMenu();
     });
     bar.appendChild(langBtn);
+    bar.appendChild(titleIn);
+    const spacer = document.createElement('span');
+    spacer.className = 'lry-codebar-spacer';
+    bar.appendChild(spacer);
+    bar.appendChild(wrapBtn);
     bar.appendChild(copy);
 
     const gutter = document.createElement('div');
@@ -101,9 +137,13 @@ export function codeBlockNodeView() {
       const { brush, theme } = parseBrushClass(n.attrs.cls);
       langBtn.textContent = langName(brush);
       const tc = themeClass(theme);
-      const cls = 'lry-codebox' + (tc ? ' ' + tc : '');
+      const cls = 'lry-codebox' + (tc ? ' ' + tc : '') + (n.attrs.wrap ? ' lry-code-wrap' : '');
       if (box.className !== cls) box.className = cls;
-      if (pre.className !== (n.attrs.cls || '')) pre.className = n.attrs.cls || '';
+      const preCls = (n.attrs.cls || '') + (n.attrs.wrap ? ' lry-code-wrap' : '');
+      if (pre.className !== preCls.trim()) pre.className = preCls.trim();
+      if (document.activeElement !== titleIn) titleIn.value = n.attrs.title || '';
+      wrapBtn.classList.toggle('lry-codebar-btn-on', !!n.attrs.wrap);
+      wrapBtn.setAttribute('aria-pressed', n.attrs.wrap ? 'true' : 'false');
       const lines = Math.max(1, n.textContent.split('\n').length);
       let g = '';
       for (let i = 1; i <= lines; i++) g += i + '\n';

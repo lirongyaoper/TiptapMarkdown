@@ -134,7 +134,7 @@ export function popover(anchorEl, content, opts) {
     }
   }
   const onDoc = (e) => {
-    if (!wrap.contains(e.target) && e.target !== anchorEl && !anchorEl.contains(e.target)) closePopover();
+    if (!wrap.contains(e.target) && (!anchorEl || (e.target !== anchorEl && !(anchorEl.contains && anchorEl.contains(e.target))))) closePopover();
   };  /* 滚动关闭策略:仅当滚动发生在弹层与触发器之外时关闭——
      弹层自身滚动(菜单列表/颜色面板)与页面滚动(斜杠菜单跟随性)不关闭;
      编辑器内容区滚动会导致锚点错位,该场景关闭。 */
@@ -142,9 +142,16 @@ export function popover(anchorEl, content, opts) {
     const t = e.target;
     if (t === document || t === window) return; /* 页面级滚动:保持菜单 */
     if (wrap.contains(t)) return; /* 弹层自身滚动 */
-    if (anchorEl.contains(t) || t === anchorEl) return;
+    if (anchorEl && (t === anchorEl || (anchorEl.contains && anchorEl.contains(t)))) return;
     /* 其余元素(编辑器内容区等)滚动 → 关闭 */
     closePopover();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePopover();
+    }
   };
   setTimeout(() => {
     document.addEventListener('mousedown', onDoc);
@@ -152,6 +159,7 @@ export function popover(anchorEl, content, opts) {
        只听 mousedown 的话,在画布里点一下弹层永远不关(2026-11-24 右键菜单实测) */
     if (typeof window.PointerEvent === 'function') document.addEventListener('pointerdown', onDoc);
     document.addEventListener('touchstart', onDoc, { passive: true });
+    document.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', onScroll, { capture: true, passive: true });
   }, 0);
   openPopover = {
@@ -161,6 +169,7 @@ export function popover(anchorEl, content, opts) {
       document.removeEventListener('mousedown', onDoc);
       if (typeof window.PointerEvent === 'function') document.removeEventListener('pointerdown', onDoc);
       document.removeEventListener('touchstart', onDoc);
+      document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, { capture: true });
       if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
       /* 关闭回调:无论因何关闭(外部点击/滚动/单例替换/显式关闭)都会触发,
@@ -173,43 +182,144 @@ export function popover(anchorEl, content, opts) {
 
 /* ---------------- 对话框 ---------------- */
 const openDialogs = [];
+let dialogSeq = 0;
+
+export function hasOpenDialog() { return openDialogs.length > 0; }
+export function hasOpenPopover() { return !!openPopover; }
+
+/** 剪贴板写入(优先 Clipboard API,非 HTTPS 或拒权时回退 execCommand) */
+export function copyText(text) {
+  const s = String(text == null ? '' : text);
+  const fallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = s;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return ok ? Promise.resolve(true) : Promise.reject(new Error('copy unsupported'));
+    } catch (e) { return Promise.reject(e); }
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(s).then(() => true, fallback);
+  }
+  return fallback();
+}
+
 /**
  * opts: { title, body(元素/HTML), width, onOk, okText, cancelText, noFooter, onClose, fullscreenable }
- * 返回 { close, el, bodyEl }
+ * 返回 { close, el, body }
+ * onOk 返回 false(或 Promise 解析为 false / 拒绝)时保持打开;其余情况自动关闭。
  */
 export function dialog(opts) {
+  const prevFocus = typeof document !== 'undefined' ? document.activeElement : null;
+  const titleId = 'lry-dlg-title-' + (++dialogSeq);
   const body = typeof opts.body === 'string' ? h('div', { html: opts.body }) : opts.body;
   const overlay = h('div', { class: 'lry-dialog-overlay' });
-  const dlg = h('div', { class: 'lry-dialog', style: opts.width ? { width: opts.width } : null },
+  let closed = false;
+  let busy = false;
+
+  const triggerOk = () => {
+    if (!opts.onOk || closed || busy) return;
+    let ret;
+    try { ret = opts.onOk(api); } catch (e) { console.error('[lry-editor] dialog onOk 异常', e); return; }
+    if (ret === false) return;
+    if (ret && typeof ret.then === 'function') {
+      busy = true;
+      ret.then((v) => {
+        busy = false;
+        if (v !== false && !closed) close();
+      }, () => { busy = false; });
+      return;
+    }
+    if (!closed) close();
+  };
+
+  const dlg = h('div', {
+    class: 'lry-dialog',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-labelledby': titleId,
+    style: opts.width ? { width: opts.width } : null
+  },
     h('div', { class: 'lry-dialog-head' },
-      h('span', { class: 'lry-dialog-title' }, opts.title || ''),
-      h('button', { type: 'button', class: 'lry-dialog-x', onclick: () => close() }, '×')
+      h('span', { class: 'lry-dialog-title', id: titleId }, opts.title || ''),
+      h('button', { type: 'button', class: 'lry-dialog-x', 'aria-label': '关闭', title: '关闭 (Esc)', onclick: () => close() }, '×')
     ),
     h('div', { class: 'lry-dialog-body' }, body)
   );
   if (!opts.noFooter) {
     const foot = h('div', { class: 'lry-dialog-foot' });
     if (opts.onOk) {
-      foot.appendChild(h('button', { type: 'button', class: 'lry-btn lry-btn-primary', onclick: () => opts.onOk(api) }, opts.okText || '确定'));
+      foot.appendChild(h('button', { type: 'button', class: 'lry-btn lry-btn-primary', onclick: triggerOk }, opts.okText || '确定'));
     }
     foot.appendChild(h('button', { type: 'button', class: 'lry-btn', onclick: () => close() }, opts.cancelText || (opts.onOk ? '取消' : '关闭')));
     dlg.appendChild(foot);
   }
   overlay.appendChild(dlg);
   document.body.appendChild(overlay);
+
+  const onKeyDown = (e) => {
+    if (openDialogs[openDialogs.length - 1] !== api) return;
+    /* 只处理源自对话框内部(或焦点在对话框内)的按键:不拦截页面其它地方的键盘事件。
+       焦点落在 body / 空上也算"在对话框里":对话框内容重绘(如历史版本列表删一条)后原按钮被替换,
+       焦点无处安放会掉到 body,此时 Esc 必须还能关框(2026-12-02 真浏览器实测抓到) */
+    const act = document.activeElement;
+    const inside = dlg.contains(e.target) || dlg.contains(act) || !act || act === document.body;
+    if (!inside) return;
+    if (e.key === 'Escape') {
+      if (openPopover) return; /* 先让弹层自己关 */
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key === 'Tab') {
+      /* 焦点圈定:焦点在对话框内时 Tab/Shift+Tab 不跑到对话框外 */
+      const nodes = [...dlg.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => el.offsetParent !== null || el === document.activeElement || getComputedStyle(el).position === 'fixed');
+      if (nodes.length < 2) return;
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      const act = document.activeElement;
+      if (e.shiftKey && (act === first || !dlg.contains(act))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (act === last || !dlg.contains(act))) { e.preventDefault(); first.focus(); }
+      return;
+    }
+    if (e.key === 'Enter' && opts.onOk && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+      const t = e.target;
+      if (t && t.tagName === 'INPUT' && t.type !== 'button' && t.type !== 'submit' && !openPopover) {
+        const inputs = [...dlg.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]), textarea')].filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (inputs.length === 1 && inputs[0] === t) {
+          e.preventDefault();
+          triggerOk();
+        }
+      }
+    }
+  };
+  document.addEventListener('keydown', onKeyDown, true);
+
   const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKeyDown, true);
     overlay.classList.add('lry-dialog-out');
     setTimeout(() => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); }, 120);
     const i = openDialogs.indexOf(api);
     if (i >= 0) openDialogs.splice(i, 1);
     if (opts.onClose) opts.onClose();
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      setTimeout(() => { try { prevFocus.focus(); } catch (e) { /* ignore */ } }, 10);
+    }
   };
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
   const api = { close, el: dlg, body: body };
   openDialogs.push(api);
   /* 焦点入框 */
-  const focusable = dlg.querySelector('input, textarea, select');
-  if (focusable) setTimeout(() => focusable.focus(), 50);
+  const focusable = dlg.querySelector('input:not([type=hidden]):not([type=file]), textarea, select') || dlg.querySelector('button');
+  if (focusable) setTimeout(() => { try { focusable.focus(); } catch (e) { /* ignore */ } }, 50);
   return api;
 }
 

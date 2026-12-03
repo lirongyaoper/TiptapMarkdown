@@ -76,19 +76,21 @@ export const memoryAdapter = {
 /**
  * 构造 URL 适配器(真实后端)
  * @param opts {
- *   base: '/index.php?m=attachment&c=api',   // 上传端点前缀(追加 &a=upload 等)
+ *   base: '/index.php?m=attachment&c=api',   // 端点前缀:带问号时改写 a= 参数;不带时拼成 base/<action><suffix>
+ *   suffix: '',                              // 路径式端点的后缀,如 '.html' → /attachment/api/upload.html
  *   csrfHeader: 'X-CSRF-TOKEN', csrfToken: ()=>window.xxx, // 可选
  *   fileField: 'file', jsonPath: r => r.data,               // 响应解包(默认取 data)
  *   aiUrl: '/index.php?m=attachment&c=editor&a=ai',         // AI SSE 端点(可选)
+ *   bookmarkMetaUrl: '/api/editor/meta',                     // 书签卡「获取信息」端点(可选)
  *   listUrl/catchUrl: 显式覆盖                              // 可选
  * }
  */
 export function createUrlAdapter(opts) {
   const o = Object.assign({
-    base: '/api/editor',
+    base: '/api/editor', suffix: '',
     csrfHeader: '', csrfToken: null,
     fileField: 'file', jsonPath: (r) => (r && r.data !== undefined ? r.data : r),
-    aiUrl: '', listUrl: '', catchUrl: '',
+    aiUrl: '', listUrl: '', catchUrl: '', bookmarkMetaUrl: '',
     chunkUrl: '', chunked: false, timeout: 300000, retries: 3, retryDelay: 800
   }, opts || {});
   const headers = () => {
@@ -102,7 +104,7 @@ export function createUrlAdapter(opts) {
   const csrfValue = () => typeof o.csrfToken === 'function' ? o.csrfToken() : o.csrfToken;
   const actionUrl = (base, action) => {
     const raw = String(base || '');
-    if (!raw.includes('?')) return raw.replace(/\/+$/, '') + '/' + action;
+    if (!raw.includes('?')) return raw.replace(/\/+$/, '') + '/' + action + o.suffix;
     const hashAt = raw.indexOf('#');
     const path = raw.slice(0, hashAt >= 0 ? hashAt : raw.length).split('?')[0];
     const hash = hashAt >= 0 ? raw.slice(hashAt) : '';
@@ -111,30 +113,45 @@ export function createUrlAdapter(opts) {
     url.searchParams.set('a', action);
     return path + url.search + hash;
   };
-  const fetchWithTimeout = async (url, init, signal) => {
+  const fetchWithTimeout = async (url, init, signal, timeoutMs) => {
+    const limit = timeoutMs === undefined ? o.timeout : timeoutMs;
     const ctrl = new AbortController();
     const abort = () => ctrl.abort();
     if (signal) {
       if (signal.aborted) abort();
       else signal.addEventListener('abort', abort, { once: true });
     }
-    const timer = o.timeout > 0 ? setTimeout(abort, o.timeout) : null;
+    const timer = limit > 0 ? setTimeout(abort, limit) : null;
     try {
       return await fetch(url, { ...init, signal: ctrl.signal });
     } catch (e) {
-      if (ctrl.signal.aborted && !(signal && signal.aborted)) throw new Error('请求超时(' + o.timeout + 'ms),请检查网络后重试');
+      /* 用户取消(外部 signal)原样抛出:调用方按 e.name === 'AbortError' 区分取消与失败 */
+      if (ctrl.signal.aborted && !(signal && signal.aborted)) throw new Error('请求超时(' + limit + 'ms),请检查网络后重试');
       throw e;
     } finally {
       if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', abort);
     }
   };
-  const requestJson = async (url, init, signal) => {
+  /* 先取 text 再解析:网关返回的 HTML 错误页不会被当成成功,也不会把 JSON 语法错误原样抛给用户 */
+  const readJson = async (resp) => {
+    const bad = () => ({ status: 0, message: resp.ok ? '服务端响应格式异常' : '请求失败(HTTP ' + resp.status + ')' });
+    const parse = (txt) => {
+      let j;
+      try { j = JSON.parse(txt); } catch (e) { return bad(); }
+      return j && typeof j === 'object' ? j : bad();
+    };
+    if (typeof resp.text === 'function') {
+      try { return parse(await resp.text()); } catch (e) { return { status: 0, message: '网络异常' }; }
+    }
+    if (typeof resp.json === 'function') return resp.json().catch(bad);
+    return bad();
+  };
+  const requestJson = async (url, init, signal, timeoutMs) => {
     const resp = await fetchWithTimeout(url, {
       headers: headers(), credentials: 'same-origin', ...init
-    }, signal);
-    if (resp.ok === false) throw new Error('HTTP ' + resp.status);
-    const json = await resp.json();
+    }, signal, timeoutMs);
+    const json = await readJson(resp);
     if (json && json.status !== undefined && json.status !== 1) throw new Error(json.message || json.msg || '服务端返回失败');
     return o.jsonPath(json);
   };
@@ -253,6 +270,18 @@ export function createUrlAdapter(opts) {
       return post(url, finish, opts.signal);
     };
   }
+  /* 书签卡「获取信息」:POST 表单 url,响应 { status: 1, data: { url, title, desc, icon } }(与上传同一套解包)。
+     端点取 bookmarkMetaUrl 或页面全局 LRY_BOOKMARK_META_API;都没配时明确报错而不是悄悄去猜一个地址。
+     12s 超时:这是个附带的联网动作,不该让对话框一直转圈 */
+  adapter.bookmarkMeta = async (url, signal) => {
+    const endpoint = o.bookmarkMetaUrl || (typeof window !== 'undefined' && window.LRY_BOOKMARK_META_API) || '';
+    if (!endpoint) throw new Error('当前适配器未配置 bookmarkMetaUrl,无法获取网页信息');
+    const form = addCsrf(new FormData());
+    form.append('url', url);
+    const data = await requestJson(endpoint, { method: 'POST', body: form }, signal, 12000);
+    if (!data || typeof data !== 'object') throw new Error('抓取失败,请手动填写');
+    return data;
+  };
   return adapter;
 }
 

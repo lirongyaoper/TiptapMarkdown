@@ -90,12 +90,12 @@ export function typesetDoc(tr, opts, range) {
       const node = p.node;
       const first = node.firstChild;
       const last = node.lastChild;
-      if (!first || !first.isText || !last.isText) return;
+      if (!first) return;
       const start = p.pos + 1;
       const end = start + node.content.size;
-      const lead = LEAD.exec(first.text || '');
-      const tail = TRAIL.exec(last.text || '');
-      if (first === last) {
+      const lead = first.isText ? LEAD.exec(first.text || '') : null;
+      const tail = last && last.isText ? TRAIL.exec(last.text || '') : null;
+      if (first === last && first.isText) {
         if (lead && tail && lead[0].length + tail[0].length >= first.text.length) {
           /* 整段皆空白:清空(保持空段落语义,不留空文本节点) */
           ops.push({ from: start, to: end });

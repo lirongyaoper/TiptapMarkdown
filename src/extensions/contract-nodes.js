@@ -17,7 +17,7 @@ import { codeBlockNodeView } from '../ui/codeblock-nodeview.js';
 import { codeHighlightPlugin } from '../ui/code-highlight.js';
 import { mathNodeView, MATH_TYPES } from '../ui/math-nodeview.js';
 import { openFormulaDialog } from '../ui/formula.js';
-import { parseBrushClass, buildBrushClass, brushFromDom } from './brush.js';
+import { parseBrushClass, buildBrushClass, brushFromDom, CODE_WRAP_RE } from './brush.js';
 
 /* 缩进单位用制表符:前台 lry-content-render.css 与编辑器均为 tab-size:4,与站内
    PHP 源码风格一致;粘贴进来的空格缩进原样保留不被改写 */
@@ -65,7 +65,7 @@ export function indentCode(tr, dir) {
     tr.setSelection(TextSelection.create(tr.doc, base + (a <= lineStart + cut ? lineStart : a - cut)));
     return true;
   }
-  const first = text.lastIndexOf('\n', a - 1) + 1;
+  const first = a === 0 ? 0 : text.lastIndexOf('\n', a - 1) + 1;
   const lines = [];
   for (let L = first; L < b;) {
     lines.push(L);
@@ -105,6 +105,21 @@ export const LryCodeBlock = Node.create({
         /* brushFromDom:自带 brush: 的原样保留;网页/Markdown 产物把语言写在
            <code class="language-xxx"> 上的,换算成 brush 契约形态(此前一律丢失成"纯文本") */
         parseHTML: (el) => brushFromDom(el)
+      },
+      title: {
+        default: null,
+        parseHTML: (el) => {
+          const t = (el.getAttribute('title') || '').trim();
+          return t || null;
+        },
+        renderHTML: () => ({})
+      },
+      wrap: {
+        default: false,
+        /* 契约形态里紧跟分号("brush:js;toolbar:false;lry-code-wrap"),也可能是空白分隔的独立类名:
+           只用 classList 认不出前者 */
+        parseHTML: (el) => CODE_WRAP_RE.test(el.getAttribute('class') || ''),
+        renderHTML: () => ({})
       }
     };
   },
@@ -112,12 +127,19 @@ export const LryCodeBlock = Node.create({
     return [{ tag: 'pre' }];
   },
   renderHTML({ node }) {
-    /* 旧 UEditor 序列化不含 <code> 子元素,保持一致避免结构计数漂移 */
-    const cls = node.attrs.cls;
-    return ['pre', cls ? { class: cls } : {}, 0];
+    /* 旧 UEditor 序列化不含 <code> 子元素,保持一致避免结构计数漂移;
+       title 走白名单 * 通配属性,wrap 走白名单 lry-code-wrap class。
+       wrap 紧接在 brush 串的分号后(契约形态 "brush:js;toolbar:false;lry-code-wrap"),
+       不再插空格——带空格的写法解析端同样接受 */
+    const attrs = {};
+    const base = (node.attrs.cls || '').trim();
+    if (node.attrs.wrap) attrs.class = base ? base.replace(/;?\s*$/, ';') + 'lry-code-wrap' : 'lry-code-wrap';
+    else if (base) attrs.class = base;
+    if (node.attrs.title) attrs.title = node.attrs.title;
+    return ['pre', attrs, 0];
   },
   addNodeView() {
-    /* 语雀式增强(行号/语言下拉/复制),序列化不受影响 */
+    /* 语雀式增强(行号/语言下拉/文件名/换行/复制),序列化不受影响 */
     return codeBlockNodeView();
   },
   addProseMirrorPlugins() {
@@ -139,8 +161,7 @@ export const LryCodeBlock = Node.create({
         }
         return commands.insertContent({
           type: 'codeBlock',
-          attrs: { cls: buildBrushClass(langId, '') },
-          content: [{ type: 'text', text: ' ' }]
+          attrs: { cls: buildBrushClass(langId, '') }
         });
       },
       toggleCodeBlock: () => ({ commands }) => commands.setNode(this.name)

@@ -111,12 +111,16 @@ function containsTable(doc) {
     });
   };
   const move = (ev) => {
-    lastW = Math.max(MIN_W, Math.min(MAX_W, Math.round(anchorW + ev.clientX - startX)));
+    const cx = ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX;
+    lastW = Math.max(MIN_W, Math.min(MAX_W, Math.round(anchorW + cx - startX)));
     preview(lastW);
   };
   const up = () => {
     if (done) return;
     done = true;
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    document.removeEventListener('pointercancel', up);
     document.removeEventListener('mousemove', move);
     document.removeEventListener('mouseup', up);
     view.dom.classList.remove('lry-col-resizing');
@@ -141,8 +145,27 @@ function containsTable(doc) {
   };
   view.dom.classList.add('lry-col-resizing');
   preview(anchorW);
-  document.addEventListener('mousemove', move);
-  document.addEventListener('mouseup', up);
+  if (typeof window.PointerEvent === 'function' && event.pointerId !== undefined) {
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  } else {
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  }
+}
+
+function handleResizeStart(view, event) {
+  if (!view.editable) return false; /* 只读态不接管:手柄不可拖 */
+  const t = event.target;
+  if (!t || !t.classList || !t.classList.contains('lry-col-resize')) return false;
+  const getPos = t.__lryGetPos;
+  if (!getPos) return false;
+  let pos = null;
+  try { pos = getPos(); } catch (e) { pos = null; }
+  if (typeof pos !== 'number') return false;
+  startDrag(view, event, pos);
+  return true;
 }
 
 export function tableResizePlugin() {
@@ -158,17 +181,11 @@ export function tableResizePlugin() {
     props: {
       decorations(state) { return key.getState(state); },
       handleDOMEvents: {
+        pointerdown(view, event) { return handleResizeStart(view, event); },
         mousedown(view, event) {
-          if (!view.editable) return false; /* 只读态不接管:手柄不可拖 */
-          const t = event.target;
-          if (!t || !t.classList || !t.classList.contains('lry-col-resize')) return false;
-          const getPos = t.__lryGetPos;
-          if (!getPos) return false;
-          let pos = null;
-          try { pos = getPos(); } catch (e) { pos = null; }
-          if (typeof pos !== 'number') return false;
-          startDrag(view, event, pos);
-          return true;
+          /* 已由 pointerdown 接管时避免重复开拖(非鼠标 pointer 或支持 PointerEvent 的浏览器) */
+          if (typeof window.PointerEvent === 'function' && view.dom.classList.contains('lry-col-resizing')) return true;
+          return handleResizeStart(view, event);
         }
       }
     }

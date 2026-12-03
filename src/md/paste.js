@@ -106,20 +106,30 @@ export function handleCodeBlockPaste(inst, slice) {
 /**
  * 粘贴增强(同步返回 true 表示已接管):
  * - Ctrl/⌘+Shift+V:强制按纯文本插入(逐行成段,不带任何源格式)
- * - 选中文本后粘贴单个网址:把选中文字转成链接(Notion/语雀同款)
+ *   剪贴板事件本身不带修饰键状态(ClipboardEvent 没有 ctrlKey/shiftKey,旧实现在真实浏览器里
+ *   从未触发),由宿主在 keydown/keyup/blur 上维护 inst._modKeys
+ * - 选中文本后粘贴单个网址:把选中文字转成链接(Notion/语雀同款);纯文本粘贴模式下不转
  */
 export function handlePasteEnhance(inst, event) {
   const cd = event.clipboardData;
   if (!cd) return false;
   const ed = inst.editor;
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !inst._pastePlain) {
+  if (shiftPaste(inst, event)) {
     const text = cd.getData('text/plain');
     if (!text) return false;
     event.preventDefault();
-    ed.chain().insertContent(text.split(/\r?\n/).map((line) => ({
-      type: 'paragraph', content: line ? [{ type: 'text', text: line }] : []
-    }))).run();
+    insertPlainText(ed, text);
     return true;
+  }
+  if (inst._pastePlain) {
+    /* 纯文本粘贴模式:直接按纯文本插入并阻止事件,避免官方 Link 扩展(linkOnPaste)把网址做成链接 */
+    const text = cd.getData('text/plain');
+    if (text) {
+      event.preventDefault();
+      insertPlainText(ed, text);
+      return true;
+    }
+    return false;
   }
   const { empty } = ed.state.selection;
   if (empty) return false;
@@ -131,6 +141,47 @@ export function handlePasteEnhance(inst, event) {
   /* 与链接对话框一致:新窗口打开带 rel=noopener */
   ed.chain().setLink({ href, target: '_blank', rel: 'noopener' }).run();
   return true;
+}
+
+/** 是否"粘贴为纯文本"的快捷键(Ctrl/⌘+Shift+V)。
+ *  修饰键状态来自宿主对 keydown/keyup/blur 的跟踪;合成粘贴事件若显式带 ctrlKey/shiftKey 也认 */
+export function shiftPaste(inst, event) {
+  if (event && ((event.ctrlKey && event.shiftKey) || (event.metaKey && event.shiftKey))) return true;
+  const k = inst._modKeys || {};
+  return !!(k.mod && k.shift);
+}
+
+/** 纯文本插入:逐行成段;代码块内原样保留换行 */
+export function insertPlainText(ed, text) {
+  const { $from } = ed.state.selection;
+  if ($from.parent.type.spec.code) {
+    ed.chain().insertContent(text.split('\n').map((line) => ({ type: 'text', text: line }))
+      .reduce((acc, t, i) => acc.concat(i ? [{ type: 'text', text: '\n' }, t] : [t]), [])).run();
+    return;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.length === 1) {
+    /* 单行:作为行内文本插入,保留光标所在段落与前后文字 */
+    ed.chain().insertContent(lines[0] ? [{ type: 'text', text: lines[0] }] : []).run();
+    return;
+  }
+  ed.chain().insertContent(lines.map((line) => ({
+    type: 'paragraph', content: line ? [{ type: 'text', text: line }] : []
+  }))).run();
+}
+
+/** 记录修饰键状态(keydown/keyup/blur 时调用),供粘贴增强判断 Ctrl/⌘+Shift+V */
+export function trackModifiers(inst, type, event) {
+  const k = inst._modKeys || (inst._modKeys = { mod: false, shift: false });
+  if (type === 'blur') { k.mod = false; k.shift = false; return; }
+  if (type === 'keyup') {
+    const key = String(event.key || '');
+    if (key === 'Shift' || event.shiftKey === false) k.shift = false;
+    if (key === 'Control' || key === 'Meta' || (event.ctrlKey === false && event.metaKey === false)) k.mod = false;
+    return;
+  }
+  k.mod = !!(event.ctrlKey || event.metaKey);
+  k.shift = !!event.shiftKey;
 }
 
 /**

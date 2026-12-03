@@ -16,7 +16,6 @@ import { TextSelection, Selection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { CharacterCount, Placeholder } from '@tiptap/extensions';
 import { TextStyle, Color, FontSize, FontFamily, BackgroundColor } from '@tiptap/extension-text-style';
-import Highlight from '@tiptap/extension-highlight';
 import Link from '@tiptap/extension-link';
 import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
@@ -26,10 +25,21 @@ import { LryStrike } from './extensions/strike.js';
 import { TyporaRules } from './extensions/typora-rules.js';
 import { LryMermaid, LryFold, LryFoldHead, LryFoldBody, LryCols, LryCol, LryStatus, LryFileCard } from './extensions/yuque-nodes.js';
 import { LryTaskList, LryTaskItem } from './extensions/task-list.js';
-import { RowHandle } from './ui/row-handle.js';
+import { RowHandle, moveTopBlock, duplicateTopBlock, topBlockIndexAt } from './ui/row-handle.js';
 import { LryParagraph, LryHeading, LryBlockquote, PageBreak, BlockStyleCommands, FirstLineIndent } from './extensions/blocks.js';
 import { LryImage, LryVideo, LryAudio, LryIframe, LryAttachment, LryAnchor } from './extensions/media.js';
 import { LryCodeBlock, LryMathInline, LryMathBlock, LryFnSup, LryFnLabel, LryFootnotes } from './extensions/contract-nodes.js';
+/* v1.5.0 新内容块 */
+import { LryTabs, LryTabsNav, LryTab, LryTabpane, activeTabIndex, findTabsAt } from './extensions/tabs.js';
+import { LryBookmark } from './extensions/bookmark.js';
+import { WritingMode } from './ui/writing-mode.js';
+import { mountWritingMode } from './ui/writing-mode.js';
+import { insertFootnote, removeFootnoteAndRenumber, jumpToFootnoteDef, jumpToFootnoteRef, nextFootnoteNumber, footnoteContextAt } from './ui/footnote.js';
+import { mergeDirection, splitCellByDir } from './ui/toolbar.js';
+import { shouldTakeSnapshot, pruneSnapshots } from './ui/autosave.js';
+import { openImagePreview } from './ui/context-toolbar.js';
+import { hostOf, safeSrcUrl } from './ui/url.js';
+import { markdownToHtml, htmlToMarkdown } from './md-core/index.js';
 import { LryTable, LryTableRow, LryTableCell, LryTableHeader, LryTableResize } from './extensions/table.js';
 import { normalizeLegacyHtml } from './legacy/normalize.js';
 import { postprocessOutput } from './legacy/serialize.js';
@@ -44,9 +54,10 @@ import { mountMarkdownMode } from './md/mode.js';
 import { mountSlashMenu } from './md/slash-menu.js';
 import { OutlinePanel, mountOutlinePanel } from './ui/outline.js';
 import { mountAutosave } from './ui/autosave.js';
-import { handleMarkdownPaste, handlePasteEnhance, handleCodeBlockPaste, importMarkdownFile } from './md/paste.js';
+import { handleMarkdownPaste, handlePasteEnhance, handleCodeBlockPaste, importMarkdownFile, trackModifiers } from './md/paste.js';
 import { mountAiPanel } from './ai/panel.js';
 import { mountContextToolbar, resolveContext, contextTools } from './ui/context-toolbar.js';
+import { openBookmarkDialog, openRenameTabDialog, fetchBookmarkMeta } from './ui/block-dialogs.js';
 import { mountFindReplace, collectMatches } from './ui/find-replace.js';
 import { renderStatsPanel, computeStats, buildDocument, absoluteUrls } from './ui/exporters.js';
 import { typesetDoc } from './ui/autotypeset.js';
@@ -81,7 +92,7 @@ import { svgForExport, isSvgImageTextUnsafe } from './diagram/export.js';
 import { TOOL_ICON, TOOLS } from './diagram/canvas-tools.js';
 import './styles/lry-editor.css';
 
-export const VERSION = '1.4.3';
+export const VERSION = '1.5.0';
 
 function pickEl(target, doc) {
   if (!target) return null;
@@ -106,7 +117,6 @@ function buildExtensions(options) {
     /* 行内格式 */
     TextStyle, Color, FontSize, FontFamily, BackgroundColor,
     Subscript, Superscript,
-    Highlight.configure({ multicolor: true }),
     Link.configure({
       openOnClick: false, autolink: true, defaultProtocol: 'https',
       HTMLAttributes: { rel: null, target: null }
@@ -115,8 +125,11 @@ function buildExtensions(options) {
     TyporaRules,
     /* 语雀式多文稿块(2026-11-15) */
     LryMermaid, LryFold, LryFoldHead, LryFoldBody, LryCols, LryCol, LryStatus, LryFileCard,
+    /* v1.5.0:选项卡 / 书签卡片 */
+    LryTabs, LryTabsNav, LryTab, LryTabpane, LryBookmark,
     LryTaskList, LryTaskItem, RowHandle,
     OutlinePanel,
+    WritingMode,
     /* 块级 */
     LryParagraph, LryHeading, LryBlockquote, BlockStyleCommands, PageBreak,
     FirstLineIndent,
@@ -306,25 +319,33 @@ function wirePasteAndDrop(inst) {
           return;
         }
       }
-      /* 富文本粘贴中的 data:URI 图片延迟转存 */
+      /* 富文本粘贴中的 data:URI 图片延迟转存:上传期间文档可能已变,按原 data: 地址重新定位
+         (旧实现比对节点对象身份,期间任何一次改动都会让替换落空) */
       setTimeout(() => {
-        ed.state.doc.descendants((node, pos) => {
-          if (node.type.name === 'image' && node.attrs.src && node.attrs.src.startsWith('data:')) {
-            (async () => {
-              try {
-                const blob = await (await fetch(node.attrs.src)).blob();
-                const f = new File([blob], 'paste-' + Date.now() + '.png', { type: blob.type || 'image/png' });
-                const r = await uploadFile(f, { filetype: 1, module: inst.options.module }, inst);
-                ed.chain().command(({ tr }) => {
-                  /* 重新定位避免坐标漂移 */
-                  ed.state.doc.descendants((n2, p2) => {
-                    if (n2 === node) tr.setNodeMarkup(p2, null, { ...n2.attrs, src: r.url });
-                  });
-                  return true;
-                }).run();
-              } catch (err) { console.warn('[lry-editor] 粘贴图转存失败', err); }
-            })();
-          }
+        if (ed.isDestroyed) return;
+        const pending = [];
+        ed.state.doc.descendants((node) => {
+          if (node.type.name === 'image' && node.attrs.src && node.attrs.src.startsWith('data:')) pending.push(node.attrs.src);
+        });
+        pending.forEach((dataSrc) => {
+          (async () => {
+            try {
+              const blob = await (await fetch(dataSrc)).blob();
+              const f = new File([blob], 'paste-' + Date.now() + '.png', { type: blob.type || 'image/png' });
+              const r = await uploadFile(f, { filetype: 1, module: inst.options.module }, inst);
+              if (ed.isDestroyed) return;
+              ed.chain().command(({ tr }) => {
+                let touched = false;
+                tr.doc.descendants((n2, p2) => {
+                  if (n2.type.name === 'image' && n2.attrs.src === dataSrc) {
+                    tr.setNodeMarkup(p2, null, { ...n2.attrs, src: r.url });
+                    touched = true;
+                  }
+                });
+                return touched;
+              }).run();
+            } catch (err) { console.warn('[lry-editor] 粘贴图转存失败', err); }
+          })();
         });
       }, 50);
     });
@@ -382,7 +403,8 @@ function create(options) {
   }
 
   const wrapper = doc.createElement('div');
-  wrapper.className = 'lry-editor' + (options.className ? ' ' + options.className : '');
+  const readonly = options.readonly === true;
+  wrapper.className = 'lry-editor' + (readonly ? ' lry-readonly' : '') + (options.className ? ' ' + options.className : '');
   const height = parseInt(options.height, 10) || 360;
   const html = [
     '<div class="lry-toolbar" data-lry-toolbar></div>',
@@ -419,6 +441,12 @@ function create(options) {
       attributes: {
         class: 'lry-editor-prose',
         style: 'font-size:16px'
+      },
+      /* 修饰键状态(keydown/keyup/blur):剪贴板事件不带 ctrlKey/shiftKey,粘贴增强靠它判断 Ctrl/⌘+Shift+V */
+      handleDOMEvents: {
+        keydown: (_view, event) => { trackModifiers(instance, 'keydown', event); return false; },
+        keyup: (_view, event) => { trackModifiers(instance, 'keyup', event); return false; },
+        blur: () => { trackModifiers(instance, 'blur'); return false; }
       },
       /* Markdown 粘贴识别:官方入口,返回 true 阻止默认插入 */
       handlePaste: (view, event, slice) => {
@@ -490,6 +518,8 @@ function create(options) {
     destroy() {
       if (submitHandler && form) form.removeEventListener('submit', submitHandler, true);
       if (instance.mdApi && instance.mdApi.isActive()) instance.mdApi.toggle(); /* 退出分栏并 flush */
+      if (instance._extraKeyCleanup) instance._extraKeyCleanup(); /* Mod+/ 与 Mod+Alt+F */
+      if (instance._writingCleanup) instance._writingCleanup(); /* 专注/打字机 */
       if (instance._slashCleanup) instance._slashCleanup();
       if (instance._toolbarAdaptiveCleanup) instance._toolbarAdaptiveCleanup(); /* resize/orientation 监听 */
       if (instance._outlineCleanup) instance._outlineCleanup();
@@ -503,8 +533,11 @@ function create(options) {
       if (instances.get(textarea.name) === instance) instances.delete(textarea.name);
     }
   };
-  /* 画板等 NodeView 只拿得到 Tiptap 的 editor:留一个引用让它找得回实例(上传图片要 inst.options.module、开图片对话框要 inst) */
+    /* 画板等 NodeView 只拿得到 Tiptap 的 editor:留一个引用让它找得回实例(上传图片要 inst.options.module、开图片对话框要 inst) */
   Object.defineProperty(editor, 'lryInst', { value: instance, configurable: true });
+
+  /* v1.5.0 专注/打字机模式(readonly 态不装配) */
+  if (options.readonly !== true) mountWritingMode(instance);
 
   /* 工具栏/状态栏/Markdown 分栏/slash 菜单/AI 装配 */
   mountToolbar(instance);
@@ -535,17 +568,41 @@ function create(options) {
      Ctrl/⌘+Shift+H 是高亮(Ctrl+Shift+H 不是替换):带 Shift/Alt 的组合不在此处理——
      否则高亮生效后事件冒泡到此处仍会弹出替换栏并抢走焦点 */
   const keydown = (e) => {
-    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (e.isComposing) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === 'k') {
+    if (!e.shiftKey && k === 'k') {
       e.preventDefault();
       DIALOGS.link(instance);
-    } else if (k === 'f' || k === 'h') {
+    } else if (!e.shiftKey && (k === 'f' || k === 'h')) {
       e.preventDefault();
       DIALOGS.searchreplace(instance, k === 'h' ? 'replace' : undefined);
+    } else if (e.shiftKey && k === 'enter') {
+      /* Ctrl/⌘+Shift+Enter 全屏切换(v1.5.0 快捷键补齐) */
+      e.preventDefault();
+      if (instance._toggleFullscreen) instance._toggleFullscreen();
     }
   };
   wrapper.addEventListener('keydown', keydown);
+
+  /* Mod+/ 切换 Markdown 分栏(与 Typora 的 Ctrl+/ 对齐);Mod+Alt+F 插入脚注。readonly 态不挂 */
+  if (options.readonly !== true) {
+    const extraKey = (e) => {
+      if (e.isComposing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      if (e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        insertFootnote(editor);
+      } else if (!e.altKey && !e.shiftKey && e.key === '/' && instance.mdApi) {
+        e.preventDefault();
+        instance.mdApi.toggle();
+      }
+    };
+    wrapper.addEventListener('keydown', extraKey);
+    instance._extraKeyCleanup = () => wrapper.removeEventListener('keydown', extraKey);
+  }
 
   const key = textarea.name || options.name;
   if (key) instances.set(key, instance);
@@ -584,6 +641,12 @@ if (typeof window !== 'undefined') {
       computeStats, buildDocument, absoluteUrls, setCellBackground, cellBackgroundAt,
       normalizeHref, matchItems, buildGroups, isTrigger, insertAiResult, looksMarkdown,
       isWaitingLine, blankClickAction, tokenize, detectLanguage, themeClass,
+      /* v1.5.0 */
+      mergeDirection, splitCellByDir, moveTopBlock, duplicateTopBlock, topBlockIndexAt,
+      activeTabIndex, findTabsAt, insertFootnote, removeFootnoteAndRenumber, jumpToFootnoteDef, jumpToFootnoteRef,
+      nextFootnoteNumber, footnoteContextAt, shouldTakeSnapshot, pruneSnapshots, openImagePreview,
+      fetchBookmarkMeta, openBookmarkDialog, openRenameTabDialog, hostOf, safeSrcUrl,
+      markdownToHtml, htmlToMarkdown,
       applyMath, selectedMath, setMathForm, FORMULA_PALETTE,
       parseFlow, serializeFlow, nextNodeId, readNode, readEdge, encodeLabel, decodeLabel,
       flowAdd, flowAddEdge, flowReconnect, flowRemoveNode, flowRemoveEdge, flowShift,

@@ -22,6 +22,7 @@ import Link from '@tiptap/extension-link';
 import Image from '@tiptap/extension-image';
 
 import { h, toast, popover, closePopover } from './ui/dom.js';
+import { normalizeHref } from './ui/url.js';
 import { ICONS } from './ui/icons.js';
 import { openEmojiPicker } from './ui/emoji.js';
 import { postprocessOutput } from './legacy/serialize.js';
@@ -30,7 +31,7 @@ import { LryTaskList, LryTaskItem } from './extensions/task-list.js';
 import { mountBubbleMenu } from './ui/bubble.js';
 import './styles/lry-editor-lite.css';
 
-export const VERSION = '1.4.3';
+export const VERSION = '1.5.0';
 
 /* ---------- 输入清洗:留言场景最小集(防御纵深,服务端仍需过滤输出) ---------- */
 function sanitizeInput(html) {
@@ -57,16 +58,17 @@ function openLinkPopover(anchor, inst) {
     placeholder: 'https://…', value: existing.href || ''
   });
   const apply = () => {
-    const href = input.value.trim();
-    if (!href) { toast('请填写链接地址', 'error'); return; }
+    const r = normalizeHref(input.value);
+    if (r.error) { toast(r.error, 'error'); return; }
+    const href = r.href;
     if (ed.state.selection.empty) {
       /* 空选区:以地址为文字插入链接(full 版对话框同款行为) */
       ed.chain().focus().insertContent({
         type: 'text', text: href,
-        marks: [{ type: 'link', attrs: { href } }]
+        marks: [{ type: 'link', attrs: { href, target: '_blank', rel: 'noopener' } }]
       }).run();
     } else {
-      ed.chain().focus().extendMarkRange('link').setLink({ href }).run();
+      ed.chain().focus().extendMarkRange('link').setLink({ href, target: '_blank', rel: 'noopener' }).run();
     }
     closePopover();
   };
@@ -88,9 +90,11 @@ function openLinkPopover(anchor, inst) {
 function openImagePicker(anchor, inst) {
   if (anchor && anchor.dataset && anchor.dataset.lryUploading === '1') return;
   const input = h('input', { type: 'file', accept: 'image/*', style: 'display:none' });
+  let done = false;
+  const clean = () => { if (!done) { done = true; input.remove(); } };
   input.addEventListener('change', async () => {
     const file = input.files && input.files[0];
-    input.remove();
+    clean();
     if (!file) return;
     if (!/\.(png|jpe?g|gif|bmp|webp|avif)$/i.test(file.name)) {
       toast('仅支持图片文件(png/jpg/gif/webp 等)', 'error');
@@ -107,6 +111,8 @@ function openImagePicker(anchor, inst) {
       if (anchor && anchor.dataset) delete anchor.dataset.lryUploading;
     }
   });
+  const onFocus = () => setTimeout(() => { clean(); window.removeEventListener('focus', onFocus); }, 600);
+  window.addEventListener('focus', onFocus);
   document.body.appendChild(input);
   input.click();
 }
@@ -143,13 +149,14 @@ function mountToolbar(inst) {
   const ed = inst.editor;
   const buttons = [];
   /* 贴图开启:插在表情之前,与其共用一个分隔段 */
-  const tools = inst.options.images
-    ? TOOLS.slice(0, TOOLS.length - 2).concat([IMAGE_TOOL], TOOLS.slice(-2))
+  const emoIdx = TOOLS.findIndex((t) => t && t.icon === 'emotion');
+  const tools = inst.options.images && emoIdx >= 0
+    ? TOOLS.slice(0, emoIdx).concat([IMAGE_TOOL], TOOLS.slice(emoIdx))
     : TOOLS;
   tools.forEach((tool) => {
     if (tool === '|') { bar.appendChild(h('span', { class: 'lry-toolbar-sep' })); return; }
     const btn = h('button', {
-      type: 'button', class: 'lry-tool-btn', title: tool.title,
+      type: 'button', class: 'lry-tool-btn', title: tool.title, 'aria-label': tool.title,
       onclick: (e) => {
         if (tool.open) { tool.open(e.currentTarget, inst); return; }
         ed.chain().focus()[tool.cmd]().run();
@@ -158,8 +165,11 @@ function mountToolbar(inst) {
     if (tool.active) buttons.push({ btn, name: tool.active });
     bar.appendChild(btn);
   });
-  const sync = () => buttons.forEach(({ btn, name }) =>
-    btn.classList.toggle('lry-btn-tool-active', ed.isActive(name)));
+  const sync = () => buttons.forEach(({ btn, name }) => {
+    const on = ed.isActive(name);
+    btn.classList.toggle('lry-btn-tool-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   ed.on('selectionUpdate', sync);
   ed.on('transaction', sync);
   sync();
@@ -322,9 +332,9 @@ function create(options) {
 
   if (!readonly) {
     mountToolbar(instance);
-    /* Ctrl+K 打开链接 popover(同 full 版快捷键约定) */
+    /* Ctrl+K 打开链接 popover(同 full 版快捷键约定;忽略 Shift/Alt 组合) */
     wrapper.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openLinkPopover(wrapper.querySelector('[title^="链接"]') || wrapper, instance);
       }

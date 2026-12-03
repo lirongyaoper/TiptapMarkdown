@@ -400,8 +400,22 @@ UE.loadScriptOnce = (function () {
         st = state[url] = { done: false, cbs: cb ? [cb] : [] };
         var script = document.createElement("script");
         script.src = url;
-        script.onload = script.onerror = function () {
+        script.onload = function () {
             st.done = true;
+            var q = st.cbs.splice(0);
+            for (var i = 0; i < q.length; i++) {
+                try {
+                    q[i]();
+                } catch (e) {
+                }
+            }
+        };
+        script.onerror = function () {
+            /* 失败时移除缓存条目,允许下次重试真正重新加载 */
+            delete state[url];
+            if (script.parentNode) {
+                script.parentNode.removeChild(script);
+            }
             var q = st.cbs.splice(0);
             for (var i = 0; i < q.length; i++) {
                 try {
@@ -659,13 +673,17 @@ UE._mdPipeline = (function () {
         fold: { kind: "fold", open: true },
         "fold-closed": { kind: "fold", open: false },
         cols: { kind: "cols" },
-        col: { kind: "col" }
+        col: { kind: "col" },
+        tabs: { kind: "tabs" },
+        tab: { kind: "tab" }
     };
     var CONTAINER_ALIAS = {
         fold: "fold", "折叠": "fold", "折叠块": "fold",
         "fold-closed": "fold-closed", "fold-close": "fold-closed", "折叠收起": "fold-closed", "折叠块收起": "fold-closed",
         cols: "cols", columns: "cols", "分栏": "cols",
-        col: "col", column: "col", "栏": "col", "列": "col"
+        col: "col", column: "col", "栏": "col", "列": "col",
+        tabs: "tabs", "选项卡": "tabs", "标签页": "tabs",
+        tab: "tab", "页签": "tab", "标签": "tab"
     };
 
     function containerSpec(token) {
@@ -722,6 +740,39 @@ UE._mdPipeline = (function () {
         return { html: '<div class="lry-cols lry-cols-' + n + '">' + out + "</div>", cols: n };
     }
 
+    /* 选项卡内容整理：每个 :::tab 收集为页签标题 + 对应面板 */
+    function tabsInner(inner) {
+        var doc = document.implementation.createHTMLDocument("");
+        var box = doc.createElement("div");
+        box.innerHTML = inner;
+        var findChild = function (p, cls) {
+            for (var n = p.firstChild; n; n = n.nextSibling) {
+                if (n.nodeType === 1 && (" " + (n.getAttribute("class") || "") + " ").indexOf(" " + cls + " ") !== -1) return n;
+            }
+            return null;
+        };
+        var titles = [], panes = [];
+        for (var c = box.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 1 && c.tagName.toLowerCase() === "div" && /\blry-tab-tmp\b/.test(c.getAttribute("class") || "")) {
+                var tEl = findChild(c, "lry-tab-tmp-t");
+                var bEl = findChild(c, "lry-tab-tmp-b");
+                titles.push((tEl ? tEl.textContent : "") || ("标签 " + (titles.length + 1)));
+                panes.push((bEl ? bEl.innerHTML : "") || "<p></p>");
+            }
+        }
+        if (!titles.length) {
+            titles.push("标签 1");
+            panes.push(inner || "<p></p>");
+        }
+        var nav = titles.map(function (t, i) {
+            return '<span class="lry-tab' + (i === 0 ? " lry-tab-on" : "") + '">' + escHtml(t) + "</span>";
+        }).join("");
+        var body = panes.map(function (p) {
+            return '<div class="lry-tabpane">' + p + "</div>";
+        }).join("");
+        return '<div class="lry-tabs"><div class="lry-tabs-nav">' + nav + "</div>" + body + "</div>";
+    }
+
     function renderContainer(c, parent, state, convertInner) {
         var inner = convertInner(c.body.join("\n")) || "";
         if (c.kind === "card") {
@@ -735,6 +786,18 @@ UE._mdPipeline = (function () {
         if (c.kind === "col") {
             /* 栏只能住在分栏里:散落在外的 :::col 不包外壳,内容原样落地 */
             return parent && parent.kind === "cols" ? '<div class="lry-col">' + (inner || "<p></p>") + "</div>" : inner;
+        }
+        if (c.kind === "tab") {
+            /* 页签只能住在 :::tabs 里:暂存标题与正文,由外层 tabsInner 组装为 nav + tabpane */
+            if (!parent || parent.kind !== "tabs") {
+                return inner;
+            }
+            var tTitle = String(c.arg || "").replace(/\s+$/, "");
+            return '<div class="lry-tab-tmp"><div class="lry-tab-tmp-t">' + escHtml(tTitle) +
+                '</div><div class="lry-tab-tmp-b">' + (inner || "<p></p>") + "</div></div>";
+        }
+        if (c.kind === "tabs") {
+            return tabsInner(restore(inner, state));
         }
         var am = /^\s*(\d)/.exec(c.arg || "");
         /* 各栏此刻还是占位符:先就地还原成 <div class="lry-col">,才分得清"栏"与"栏外的零散内容"
@@ -1830,6 +1893,36 @@ UE.htmlToMarkdown = (function () {
         return ":::cols " + (cm && cm[1] === "3" ? 3 : 2) + "\n" + parts.join("\n") + "\n:::\n\n";
     }
 
+    // 选项卡 → :::tabs + 每个页签 :::tab 标题
+    function tabsToMd(node, ctx) {
+        var nav = childWithClass(node, "lry-tabs-nav");
+        var titles = [];
+        if (nav) {
+            for (var t = nav.firstChild; t; t = t.nextSibling) {
+                if (t.nodeType === 1 && /\blry-tab\b/.test(t.getAttribute("class") || "")) {
+                    titles.push((t.textContent || "").replace(/[\r\n]+/g, " ").trim());
+                }
+            }
+        }
+        var panes = [];
+        for (var c = node.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 1 && c.tagName.toLowerCase() === "div" && /\blry-tabpane\b/.test(c.getAttribute("class") || "")) {
+                panes.push(c);
+            }
+        }
+        var count = Math.max(titles.length, panes.length);
+        if (!count) {
+            return blocksToMd(node, "", ctx);
+        }
+        var parts = [];
+        for (var i = 0; i < count; i++) {
+            var label = titles[i] || ("标签 " + (i + 1));
+            var body = panes[i] ? blocksToMd(panes[i], "", ctx).replace(/\n+$/, "") : "";
+            parts.push(":::tab " + label + "\n" + (body ? body + "\n" : "") + ":::");
+        }
+        return ":::tabs\n" + parts.join("\n") + "\n:::\n\n";
+    }
+
     function listToMd(listEl, indent, ctx) {
         var ordered = listEl.tagName.toLowerCase() === "ol";
         var childIndent = indent + (ordered ? "   " : "  ");
@@ -2017,7 +2110,10 @@ UE.htmlToMarkdown = (function () {
                 if (/\blry-cols\b/.test(cls)) {
                     return colsToMd(node, ctx);
                 }
-                if (/\blry-filecard\b/.test(cls)) {
+                if (/\blry-tabs\b/.test(cls)) {
+                    return tabsToMd(node, ctx);
+                }
+                if (/\blry-filecard\b|\blry-bookmark\b/.test(cls)) {
                     return node.outerHTML + "\n\n";
                 }
                 if (hasBlockChild(node)) {

@@ -56,7 +56,10 @@ export function openScrawlDialog(inst) {
         h('button', { type: 'button', class: 'lry-btn', onclick: () => { snapshot(); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); } }, '清空')),
       cv,
       h('div', { class: 'lry-tip' }, '手机可用手指直接绘制')),
-    async onOk(api) {
+    onClose() {
+      window.removeEventListener('mouseup', end);
+    },
+    async onOk() {
       const dataUrl = cv.toDataURL('image/png');
       try {
         const blob = await (await fetch(dataUrl)).blob();

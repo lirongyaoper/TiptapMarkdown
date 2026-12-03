@@ -92,7 +92,7 @@ export const TEMPLATES = [
 
 /* 全量工具栏(对齐旧 ueditor.config.js 默认 toolbar,按 90 按钮全量) */
 export const TOOLBAR_FULL = [
-  ['fullscreen', 'source', 'markdown', '|', 'undo', 'redo', '|',
+  ['fullscreen', 'focusmode', 'source', 'markdown', '|', 'undo', 'redo', '|',
     'bold', 'italic', 'underline', 'fontborder', 'strikethrough', 'superscript', 'subscript', '|',
     'removeformat', 'formatmatch', 'pasteplain', 'autotypeset', 'blockquote', '|',
     'forecolor', 'backcolor', 'lrymark', '|',

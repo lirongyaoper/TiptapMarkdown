@@ -15,8 +15,8 @@ button.lang { float: right; font-size: 12px; }
 </head>
 <body>
 <h1>lry-editor <button class="lang" onclick="location.href='index.en.html'">English demo</button></h1>
-<div class="sub">Tiptap 内核 · Markdown 双向分栏 · 可视化自由画板(mermaid) · 编辑态代码高亮 · 公式编辑 · 折叠/分栏/任务列表 · 行柄菜单 · 斜杠面板 · AI 面板(适配器)</div>
-<div class="banner">本页 <b>零后端</b>:默认 <code>memory</code> 适配器(图片存 dataURI,AI 走演示 mock)。接真实后端见 README「适配器」一节 <code>LRYEditor.createUrlAdapter({...})</code>。</div>
+<div class="sub">Tiptap 内核 · Markdown 双向分栏 · 可视化自由画板(mermaid) · 选项卡 / 书签卡 / 脚注 · 块拖拽 · 专注与打字机模式 · 历史版本 · 公式编辑 · 编辑态代码高亮 · 行柄菜单 · 斜杠面板 · AI 面板(适配器)</div>
+<div class="banner">本页 <b>零后端</b>:默认 <code>memory</code> 适配器(图片存 dataURI,AI 走演示 mock);书签卡片的「获取信息」在本页返回<b>演示数据</b>(不联网)。接真实后端见 README「适配器」一节 <code>LRYEditor.createUrlAdapter({...})</code>。</div>
 <div id="editor1"></div>
 <div style="margin-top:14px;font-size:12px;color:#8a919c">当前内容(实时):</div>
 <textarea id="out" style="width:100%;height:110px;margin-top:6px;font:12px/1.6 monospace;border:1px solid #dfe3ea;border-radius:8px;padding:8px" readonly></textarea>
@@ -24,24 +24,44 @@ button.lang { float: right; font-size: 12px; }
 <script src="../dist/lry-editor.js"></script>
 <script>
 (function () {
-  var inst = LRYEditor.create({
-    mount: '#editor1',
-    textarea: 'demo_content',
-    height: 420,
-    value: '<h2>欢迎使用 lry-editor</h2>'
-      + '<p>这是开源版编辑器:左侧悬停任意行出现 <b>「+」行柄</b>,支持 31 项行操作;空行输入 <code>/</code> 唤起<b>斜杠面板</b>(51 张卡片);工具栏「MD」进入 <b>Markdown 双向分栏</b>。</p>'
-      + '<p>试试这些块:</p>'
-      + '<div class="lry-cols lry-cols-2"><div class="lry-col"><p>左栏布局</p></div><div class="lry-col"><p>右栏布局</p></div></div>'
-      + '<ul class="lry-task"><li class="lry-task-item lry-task-done"><span class="lry-task-check">☑</span><div class="lry-task-body"><p>已完成任务</p></div></li><li class="lry-task-item"><span class="lry-task-check">☐</span><div class="lry-task-body"><p>待办任务</p></div></li></ul>'
-      + '<blockquote class="lry-card lry-card-info"><p>高亮块:四色信息卡片</p></blockquote>'
-      + '<p>公式:<span class="lry-math">\\(E=mc^2\\)</span>(点击或双击可编辑)</p>'
-      + '<pre class="lry-mermaid">graph TD\nA[开始] --> B{条件?}\nB -->|是| C[处理]\nB -->|否| D[结束]</pre>'
-      + '<pre class="brush:js;toolbar:false;theme:monokai;">// 代码块:编辑时即有语法高亮,点顶栏语言名可切换\nfunction greet(name) {\n  return "你好, " + name + "!";\n}</pre>'
+  /* memoryAdapter 由编辑器脚本异步挂到 LRYEditor 上:等它就绪再派生本页的适配器 */
+  function whenReady(fn) { (function wait() { LRYEditor.memoryAdapter ? fn() : setTimeout(wait, 20); })(); }
+  whenReady(function () {
+    var inst = LRYEditor.create({
+      mount: '#editor1',
+      textarea: 'demo_content',
+      height: 460,
+      /* 上传 / 在线管理 / 图转存沿用 memory 适配器,只补一个 bookmarkMeta:
+         抓取网页信息在真实项目里由服务端完成(内网地址、重定向、体积都要在服务端拦),
+         这里返回演示数据,方便直接看到「获取信息」回填标题与简介的效果 */
+      adapter: Object.assign({}, LRYEditor.memoryAdapter, {
+        bookmarkMeta: function (url) {
+          return Promise.resolve({
+            url: url,
+            title: '演示数据:本页不联网抓取',
+            desc: '这是适配器 bookmarkMeta(url) 返回的内容。接真实后端时用 LRYEditor.createUrlAdapter({ bookmarkMetaUrl: "…" }),由服务端抓取真实的标题与简介。',
+            icon: ''
+          });
+        }
+      }),
+      value: '<h2>欢迎使用 lry-editor</h2>'
+        + '<p>这是开源版编辑器:左侧悬停任意行出现 <b>「+」行柄</b>,支持 37 项行操作;行首 <b>⋮⋮</b> 可拖拽重排(或 Alt+↑/↓);空行输入 <code>/</code> 唤起<b>斜杠面板</b>(54 张卡片);工具栏「MD」进入 <b>Markdown 双向分栏</b>;F8 专注模式、F9 打字机模式。</p>'
+        + '<p>试试这些块:</p>'
+        + '<div class="lry-cols lry-cols-2"><div class="lry-col"><p>左栏布局</p></div><div class="lry-col"><p>右栏布局</p></div></div>'
+        + '<div class="lry-tabs"><div class="lry-tabs-nav"><span class="lry-tab lry-tab-on">选项卡一</span><span class="lry-tab">选项卡二</span></div><div class="lry-tabpane"><p>选项卡:点击页签切换,双击页签改名,选中后在上下文条里增删、左右移动。</p></div><div class="lry-tabpane"><p>这是第二个面板的内容。</p></div></div>'
+        + '<div class="lry-bookmark"><a class="lry-bookmark-link" href="https://github.com/" target="_blank" rel="noopener"><span class="lry-bookmark-text"><span class="lry-bookmark-title">书签卡片:链接即卡片</span><span class="lry-bookmark-desc">斜杠菜单 /书签卡片 插入;对话框里点「获取信息」自动回填标题与简介(由适配器提供)。</span><span class="lry-bookmark-url">github.com</span></span></a></div>'
+        + '<ul class="lry-task"><li class="lry-task-item lry-task-done"><span class="lry-task-check">☑</span><div class="lry-task-body"><p>已完成任务</p></div></li><li class="lry-task-item"><span class="lry-task-check">☐</span><div class="lry-task-body"><p>待办任务</p></div></li></ul>'
+        + '<blockquote class="lry-card lry-card-info"><p>高亮块:四色信息卡片</p></blockquote>'
+        + '<p>公式:<span class="lry-math">\\(E=mc^2\\)</span>(点击或双击可编辑);脚注:一句话的出处可以放在这里<sup class="lry-fn">1</sup>(Ctrl+Alt+F 插入,上下文条可跳转、删除并自动重排编号)。</p>'
+        + '<pre class="lry-mermaid">graph TD\nA[开始] --> B{条件?}\nB -->|是| C[处理]\nB -->|否| D[结束]</pre>'
+        + '<pre class="brush:js;toolbar:false;theme:monokai;lry-code-wrap" title="greet.js">// 代码块:编辑时即有语法高亮,顶栏可切换语言、填文件名、开关自动换行\nfunction greet(name) {\n  return "你好, " + name + "!";\n}</pre>'
+        + '<div class="lry-footnotes"><p class="lry-fn-def"><sup class="lry-fn-label">1</sup> 脚注定义放在文末的脚注区;删除正文里的引用后,其余脚注会自动重排编号。</p></div>'
+    });
+    var out = document.getElementById('out');
+    var sync = function () { out.value = inst.getContent(); };
+    inst.on('contentChange', sync);
+    sync();
   });
-  var out = document.getElementById('out');
-  var sync = function () { out.value = inst.getContent(); };
-  inst.on('contentChange', sync);
-  sync();
 })();
 </script>
 </body>

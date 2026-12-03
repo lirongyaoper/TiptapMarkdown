@@ -2,27 +2,43 @@
  * 对话框全家桶:链接/图片(上传+在线+远程)/视频/音频/附件/iframe/锚点/
  * 查找替换/模板/帮助/预览/源码/表格属性/单元格属性/背景/Word图转存/代码语言。
  */
-import { h, dialog, toast, field, textField, selectEl } from './dom.js';
+import { h, dialog, toast, field, textField, selectEl, copyText } from './dom.js';
 import { NodeSelection } from '@tiptap/pm/state';
 import { uploadFile, listAttachments, catchImages } from '../upload.js';
 import { CODE_LANGS, TEMPLATES, SPECIAL_CHARS, COLORS } from '../config.js';
 import { ICONS } from './icons.js';
 import { mergeCellStyle, cellBackgroundAt } from './table-ops.js';
+import { normalizeHref, safeSrcUrl } from './url.js';
 
 const D = {}; /* 注册表:name → (inst) => open */
 
-/* 网址校验(2026-11-23):放行 http(s)/ftp(s)/mailto/tel、相对路径与页内锚点;
-   www. 开头补 https;其余协议(javascript:/data: 等)一律拒绝,与服务端
-   lry_safe_url 协议白名单一致——旧对话框用 insertContent 直塞 mark,绕过了官方校验 */
-export function normalizeHref(raw) {
-  let href = String(raw || '').trim();
-  if (!href) return { href: '', error: '请填写链接地址' };
-  if (/^www\./i.test(href)) href = 'https://' + href;
-  if (/[\s<>"']/.test(href)) return { href: '', error: '链接地址不能包含空格或引号' };
-  const m = /^([a-z][a-z0-9+.\-]*):/i.exec(href);
-  if (m && !/^(https?|ftps?|mailto|tel)$/i.test(m[1])) return { href: '', error: '仅支持 http / https / mailto 等安全协议' };
-  return { href };
+export { normalizeHref, safeSrcUrl };
+
+/* 文件选择器:选完或取消后立即移除隐藏 input。
+   - click() 必须在移除之前:旧「视频」对话框先 remove 再 click,Safari/iOS 上对已脱离文档的 input 不弹选择框
+   - 取消选择不会触发 change:窗口重新获得焦点时收尾(其余对话框此前把隐藏 input 永久留在编辑器里) */
+function pickFile(inst, attrs, onChange) {
+  const input = h('input', Object.assign({ type: 'file', style: { display: 'none' } }, attrs || {}));
+  inst.wrapper.appendChild(input);
+  let done = false;
+  const finish = async (files) => {
+    if (done) return;
+    done = true;
+    input.remove();
+    try { await onChange(files); } catch (e) { toast(e && e.message ? e.message : '操作失败', 'error'); }
+  };
+  input.addEventListener('change', () => finish([...(input.files || [])]));
+  const onFocus = () => setTimeout(() => {
+    if (!done) { done = true; input.remove(); }
+    window.removeEventListener('focus', onFocus);
+  }, 600);
+  window.addEventListener('focus', onFocus);
+  input.click();
+  return input;
 }
+
+/* 粘贴到输入框的统一复制回执 */
+export { copyText };
 
 /* ---------- 链接 ---------- */
 D.link = (inst) => {
@@ -59,21 +75,14 @@ D.link = (inst) => {
 /* ---------- 图片(上传/在线/远程 三页签) ---------- */
 D.insertimage = (inst, arg) => openImageDialog(inst, arg && typeof arg === 'object' ? arg : undefined);
 D.simpleupload = (inst) => {
-  const input = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
-  input.addEventListener('change', async () => {
-    const f = input.files && input.files[0];
+  pickFile(inst, { accept: 'image/*' }, async (files) => {
+    const f = files[0];
     if (!f) return;
     toast('上传中…');
-    try {
-      const r = await uploadFile(f, { filetype: 1, module: inst.options.module }, inst);
-      inst.editor.chain().focus().setImage({ src: r.url, title: r.title || '' }).run();
-      toast('图片已上传', 'success');
-    } catch (e) { toast(e.message, 'error'); }
-    input.value = '';
-    input.remove(); /* 防累积泄漏 */
+    const r = await uploadFile(f, { filetype: 1, module: inst.options.module }, inst);
+    inst.editor.chain().focus().setImage({ src: r.url, title: r.title || '' }).run();
+    toast('图片已上传', 'success');
   });
-  inst.wrapper.appendChild(input);
-  input.click();
 };
 
 function openImageDialog(inst, opts) {
@@ -99,14 +108,11 @@ function openImageDialog(inst, opts) {
           h('img', { src: it.url, loading: 'lazy', alt: '' }));
         gallery.appendChild(cell);
       });
-    } catch (e) { gallery.innerHTML = '<div class="lry-gallery-empty">' + e.message + '</div>'; }
+    } catch (e) { gallery.innerHTML = ''; gallery.appendChild(h('div', { class: 'lry-gallery-empty' }, String(e && e.message ? e.message : '列表获取失败'))); }
   };
 
-  const uploadBtn = h('button', { type: 'button', class: 'lry-btn lry-btn-primary', onclick: async () => {
-    const input = h('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
-    inst.wrapper.appendChild(input);
-    input.addEventListener('change', async () => {
-      const files = [...(input.files || [])];
+  const uploadBtn = h('button', { type: 'button', class: 'lry-btn lry-btn-primary', onclick: () => {
+    pickFile(inst, { accept: 'image/*', multiple: true }, async (files) => {
       if (!files.length) return;
       uploadBtn.disabled = true; uploadBtn.textContent = '上传中…';
       try {
@@ -132,9 +138,7 @@ function openImageDialog(inst, opts) {
         loadList();
       } catch (e) { toast(e.message, 'error'); }
       uploadBtn.disabled = false; uploadBtn.textContent = '本地上传';
-      input.remove();
     });
-    input.click();
   } }, '本地上传');
 
   const tabs = [['在线管理', () => { pages.online.style.display = ''; pages.remote.style.display = 'none'; pages.up.style.display = 'none'; loadList(); }],
@@ -173,16 +177,18 @@ function openImageDialog(inst, opts) {
     title: (opts && opts.title) || (editing ? '编辑图片' : '插入图片'), width: '560px',
     body: h('div', null, tabBar, pages.online, pages.up, pages.remote),
     onOk() {
-      const src = (urlIn.value || '').trim() || pickedUrl;
-      if (!src) { toast('请上传或填写图片地址', 'error'); return false; }
+      const raw = (urlIn.value || '').trim() || pickedUrl;
+      if (!raw) { toast('请上传或填写图片地址', 'error'); return false; }
+      const src = safeSrcUrl(raw);
+      if (!src.href) { toast(src.error, 'error'); return false; }
       const attrs = {
-        src, alt: altIn.value || null, title: altIn.value || null,
+        src: src.href, alt: altIn.value || null, title: altIn.value || null,
         width: wIn.value || null, height: hIn.value || null
       };
       if (pick) pick(attrs.src);
       else if (editing) inst.editor.chain().updateAttributes('image', attrs).run();
       else inst.editor.chain().focus().setImage(attrs).run();
-      dlgApi.close(); /* 点了「确定」要关掉对话框(2026-11-25 修:此前不关,再点一次又插一张) */
+      /* 点了「确定」对话框自动关闭(2026-11-25 修:此前不关,再点一次又插一张) */
     }
   });
   loadList();
@@ -192,75 +198,66 @@ function openImageDialog(inst, opts) {
 D.insertvideo = (inst) => {
   const urlIn = textField('https://… .mp4(大文件自动分片上传)');
   const wIn = textField('宽', '640', { type: 'number' }); const hIn = textField('高', '360', { type: 'number' });
-  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: async () => {
-    const input = h('input', { type: 'file', accept: 'video/*', style: { display: 'none' } });
-    inst.wrapper.appendChild(input);
-    input.addEventListener('change', async () => {
-      const f = input.files && input.files[0];
-      if (!f) return;
-      upBtn.disabled = true; upBtn.textContent = '上传中(分片)…';
-      try {
-        const r = await uploadFile(f, { filetype: 2, module: inst.options.module, onProgress: (p) => { upBtn.textContent = '上传中 ' + p + '%'; } }, inst);
-        urlIn.value = r.url; toast('视频已上传', 'success');
-      } catch (e) { toast(e.message, 'error'); }
+  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: () => {
+    upBtn.disabled = true; upBtn.textContent = '选择文件…';
+    pickFile(inst, { accept: 'video/*' }, async (files) => {
+      const f = files[0];
+      if (f) {
+        upBtn.textContent = '上传中(分片)…';
+        try {
+          const r = await uploadFile(f, { filetype: 2, module: inst.options.module, onProgress: (p) => { upBtn.textContent = '上传中 ' + p + '%'; } }, inst);
+          urlIn.value = r.url; toast('视频已上传', 'success');
+        } catch (e) { toast(e.message, 'error'); }
+      }
       upBtn.disabled = false; upBtn.textContent = '上传视频文件';
     });
-    input.remove();
-    input.click();
   } }, '上传视频文件');
   dialog({
     title: '插入视频', width: '440px',
     body: h('div', null, field('视频地址', urlIn), h('div', { style: { margin: '8px 0' } }, upBtn),
       h('div', { class: 'lry-field-row' }, field('宽度', wIn), field('高度', hIn))),
     onOk() {
-      if (!urlIn.value.trim()) { toast('请填写视频地址', 'error'); return false; }
-      inst.editor.chain().focus().insertVideo({ src: urlIn.value.trim(), width: wIn.value || null, height: hIn.value || null }).run();
+      const r = safeSrcUrl(urlIn.value);
+      if (!r.href) { toast(r.error || '请填写视频地址', 'error'); return false; }
+      inst.editor.chain().focus().insertVideo({ src: r.href, width: wIn.value || null, height: hIn.value || null }).run();
     }
   });
 };
 
 D.insertaudio = (inst) => {
   const urlIn = textField('https://… .mp3');
-  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: async () => {
-    const input = h('input', { type: 'file', accept: 'audio/*', style: { display: 'none' } });
-    inst.wrapper.appendChild(input);
-    input.addEventListener('change', async () => {
-      const f = input.files && input.files[0];
+  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: () => {
+    pickFile(inst, { accept: 'audio/*' }, async (files) => {
+      const f = files[0];
       if (!f) return;
-      try { const r = await uploadFile(f, { filetype: 2, module: inst.options.module }, inst); urlIn.value = r.url; toast('上传成功', 'success'); }
-      catch (e) { toast(e.message, 'error'); }
-      input.remove();
+      const r = await uploadFile(f, { filetype: 2, module: inst.options.module }, inst);
+      urlIn.value = r.url; toast('上传成功', 'success');
     });
-    input.click();
   } }, '上传音频文件');
   dialog({ title: '插入音频', width: '440px', body: h('div', null, field('音频地址', urlIn), h('div', { style: { margin: '8px 0' } }, upBtn)),
     onOk() {
-      if (!urlIn.value.trim()) { toast('请填写音频地址', 'error'); return false; }
-      inst.editor.chain().focus().insertAudio({ src: urlIn.value.trim() }).run();
+      const r = safeSrcUrl(urlIn.value);
+      if (!r.href) { toast(r.error || '请填写音频地址', 'error'); return false; }
+      inst.editor.chain().focus().insertAudio({ src: r.href }).run();
     } });
 };
 
 D.attachment = (inst) => {
   const urlIn = textField('https://… /uploads/…');
   const titleIn = textField('附件名称');
-  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: async () => {
-    const input = h('input', { type: 'file', style: { display: 'none' } });
-    inst.wrapper.appendChild(input);
-    input.addEventListener('change', async () => {
-      const f = input.files && input.files[0];
+  const upBtn = h('button', { type: 'button', class: 'lry-btn', onclick: () => {
+    pickFile(inst, {}, async (files) => {
+      const f = files[0];
       if (!f) return;
-      try {
-        const r = await uploadFile(f, { filetype: 2, module: inst.options.module }, inst);
-        urlIn.value = r.url; titleIn.value = r.title || f.name; toast('上传成功', 'success');
-      } catch (e) { toast(e.message, 'error'); }
-      input.remove();
+      const r = await uploadFile(f, { filetype: 2, module: inst.options.module }, inst);
+      urlIn.value = r.url; titleIn.value = r.title || f.name; toast('上传成功', 'success');
     });
-    input.click();
   } }, '上传附件');
   dialog({ title: '插入附件', width: '440px', body: h('div', null, field('附件地址', urlIn), field('名称', titleIn), h('div', { style: { margin: '8px 0' } }, upBtn)),
     onOk() {
-      if (!urlIn.value.trim()) { toast('请填写附件地址', 'error'); return false; }
-      inst.editor.chain().focus().insertAttachment({ href: urlIn.value.trim(), title: titleIn.value.trim() || '附件' }).run();
+      const r = safeSrcUrl(urlIn.value);
+      if (!r.href) { toast(r.error || '请填写附件地址', 'error'); return false; }
+      inst.editor.chain().focus().insertAttachment({ href: r.href, title: titleIn.value.trim() || '附件' }).run();
     } });
 };
 
@@ -271,8 +268,9 @@ D.insertframe = (inst) => {
     h('div', { class: 'lry-field-row' }, field('宽度', wIn), field('高度', hIn)),
     h('div', { class: 'lry-tip' }, '前台仅管理员发布的内容允许 iframe 渲染')),
     onOk() {
-      if (!/^https?:\/\//.test(urlIn.value.trim())) { toast('请填写 http(s) 地址', 'error'); return false; }
-      inst.editor.chain().focus().insertIframe({ src: urlIn.value.trim(), width: wIn.value || 600, height: hIn.value || 400 }).run();
+      const r = safeSrcUrl(urlIn.value);
+      if (!r.href || !/^https?:\/\//i.test(r.href)) { toast('请填写 http(s) 地址', 'error'); return false; }
+      inst.editor.chain().focus().insertIframe({ src: r.href, width: wIn.value || 600, height: hIn.value || 400 }).run();
     } });
 };
 
@@ -292,27 +290,28 @@ D.searchreplace = (inst, mode) => (inst.findApi ? inst.findApi.open({ replace: m
 /* ---------- 模板 ---------- */
 D.template = (inst) => {
   const list = h('div', { class: 'lry-tpl-list' });
+  let api = null;
   TEMPLATES.forEach((t) => {
     list.appendChild(h('button', { type: 'button', class: 'lry-tpl-item', onclick: () => {
       inst.editor.chain().focus().insertContent(t.html).run();
       toast('模板已插入', 'success');
+      if (api) api.close();
     } }, h('div', { class: 'lry-tpl-title' }, t.title), h('div', { class: 'lry-tpl-preview', html: t.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 60) })));
   });
-  dialog({ title: '插入模板', width: '420px', noFooter: true, body: list });
+  api = dialog({ title: '插入模板', width: '420px', noFooter: true, body: list });
 };
 
 /* ---------- 帮助 ---------- */
 D.help = () => {
-  dialog({ title: '帮助', width: '520px', noFooter: true, body: h('div', { class: 'lry-help' , html:
-    '<p><b>常用快捷键</b>:Ctrl+B 加粗 / Ctrl+I 斜体 / Ctrl+U 下划线 / Ctrl+K 链接 / Ctrl+Shift+H 高亮 / Ctrl+F 查找 / Ctrl+H 替换 / Ctrl+Z 撤销 / Ctrl+Shift+Z 重做 / Ctrl+Shift+V 纯文本粘贴</p>' +
-    '<p><b>插入</b>:行首或空格后输入 <code>/</code> 唤起插入面板(↑↓ 选择、回车确认);行首输入 <code>+</code> 同样可用</p>' +
-    '<p><b>Markdown</b>:边写边转(# 标题、**加粗**、- 列表、&gt; 引用、``` 代码、$公式$、==高亮==);直接粘贴 Markdown 文本自动识别;工具栏「MD」进入分栏模式</p>' +
-    '<p><b>表格</b>:光标进表格浮现行/列操作条,拖动列边界调列宽;Tab 切换单元格</p>' +
-    '<p><b>图片</b>:点击图片出现对齐/宽度/说明操作条,拖右下角等比缩放,双击进入编辑</p>' +
-    '<p><b>代码块</b>:点块顶栏的语言名切换语言(也可直接搜索);编辑时实时语法高亮,与发布后同色;向"纯文本"代码块粘贴多行代码会自动识别语言。Tab / Shift+Tab 缩进与反缩进(支持多行选区)</p>' +
-    '<p><b>跳出代码块</b>:空行上按回车(连按两次回车即退出)、按 Esc、或在末行按 ↓;也可点击代码块下方的空白处</p>' +
-    '<p><b>继续书写</b>:正文末尾始终预告着下一行——点它即新起一段,点行首的「+」插入图片/表格/画板等内容;在空行上插入的内容直接占据这一行,其后自动留出下一行</p>' +
-    '<p><b>公式</b>:行首「+」或输入 <code>/</code> 选「公式」,在对话框里写 LaTeX(可点选符号,实时预览,Ctrl+Enter 确认);编辑时直接显示排版结果,点击公式出现操作条(编辑 / 行内↔块级 / 删除),双击公式即可修改</p>' +
+  dialog({ title: '帮助', width: '540px', noFooter: true, body: h('div', { class: 'lry-help' , html:
+    '<p><b>常用快捷键</b>:Ctrl+B 加粗 / Ctrl+I 斜体 / Ctrl+U 下划线 / Ctrl+K 链接 / Ctrl+Shift+H 高亮 / Ctrl+\\ 清除格式 / Ctrl+Alt+1~6 标题 / Ctrl+Alt+0 正文 / Ctrl+Alt+F 插入脚注 / Ctrl+F 查找 / Ctrl+H 替换 / Ctrl+Z 撤销 / Ctrl+Shift+Z 重做 / Ctrl+Shift+V 纯文本粘贴 / Ctrl+/ Markdown 分栏 / Ctrl+Shift+Enter 全屏 / Alt+↑↓ 上下移动当前块 / F8 专注模式 / F9 打字机居中 / Esc 关闭弹窗</p>' +
+    '<p><b>插入与重排</b>:行首或空格后输入 <code>/</code> 唤起插入面板(↑↓ 选择、回车确认),支持选项卡、书签卡片、脚注、画板等;块左侧 <code>⋮⋮</code> 可直接拖拽调整块顺序</p>' +
+    '<p><b>Markdown</b>:边写边转(# 标题、**加粗**、- 列表、&gt; 引用、``` 代码、$公式$、==高亮==、[链接](地址)、![图](地址));直接粘贴 Markdown 文本自动识别;支持 <code>:::fold</code> / <code>:::cols</code> / <code>:::tabs</code> 与 <code>[^1]</code> 脚注双向往返</p>' +
+    '<p><b>表格</b>:点击「插入表格」用 10×10 网格直选行列;光标进表格浮现行/列操作条,拖动列边界调列宽(支持触屏);Tab 切换单元格</p>' +
+    '<p><b>图片</b>:点击图片出现对齐/宽度/预览/说明操作条,拖右下角等比缩放(实时显示像素尺寸,支持触屏),双击进入编辑</p>' +
+    '<p><b>代码块</b>:顶栏可搜索切换语言、填写可选文件名标题、切换自动换行与一键复制;编辑时实时语法高亮;Tab / Shift+Tab 缩进与反缩进;空行回车、Esc 或末行按 ↓ 跳出代码块</p>' +
+    '<p><b>公式与画板</b>:行首「+」或输入 <code>/</code> 插入公式或流程图/思维导图/UML 类图;画板支持自由拖拽、自由元素与 PNG 导出</p>' +
+    '<p><b>写作与历史</b>:状态栏「历史版本」自动保留最近 5 份本地快照,恢复前自动备份当前内容;大纲支持按标题折叠/跳转</p>' +
     '<p><b>大文件</b>:视频等超过 5MB 自动走分片上传,支持断点重试;拖入文件即可上传插入</p>' }) });
 };
 
@@ -347,10 +346,15 @@ D.source = (inst) => {
 /* ---------- 表格属性 / 单元格属性 ---------- */
 D.edittable = (inst) => {
   const ed = inst.editor;
-  const node = ed.state.selection.$from.node(-1);
   /* 找表格 */
   let table = null;
-  ed.state.doc.nodesBetween(ed.state.selection.from, ed.state.selection.to, (n) => { if (n.type.name === 'table') table = n; });
+  const $from = ed.state.selection.$from;
+  for (let d = $from.depth; d > 0 && !table; d--) {
+    if ($from.node(d).type.name === 'table') table = $from.node(d);
+  }
+  if (!table) {
+    ed.state.doc.nodesBetween(ed.state.selection.from, ed.state.selection.to, (n) => { if (n.type.name === 'table') table = n; });
+  }
   if (!table) { toast('请先将光标置于表格内', 'error'); return; }
   const wIn = textField('如 100% 或 600', table.attrs.width || '');
   const borderIn = textField('边框粗细 0/1', table.attrs.border === null ? '1' : String(table.attrs.border));

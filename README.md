@@ -5,17 +5,22 @@
 - **Markdown 双向分栏**:左侧源码(每行「+」行柄)/ 右侧所见即所得,防抖互转、编辑不抢焦点、退出零损失;支持直接导入 `.md` / `.markdown` 文件
 - **画板**:mermaid 流程图 / 思维导图 / 时序 / 甘特 / UML,编辑器内实时渲染
 - **可视化自由画板**:流程图 / 思维导图 / UML 类图可直接拖拽编辑,支持多选、框选、文字/图形/连线/贴纸/图片、右键菜单、复制粘贴、缩放与 PNG/SVG 导出;布局随图源保存,编辑与发布共用同一布局层
-- **语雀式块**:折叠块、多栏布局、任务列表、状态卡、文件卡、高亮块(四色)、代码块(**编辑态语法高亮** + 行号 + 语言下拉 + 复制)、LaTeX 公式(**KaTeX 实时预览与编辑**)
+- **语雀式块**:折叠块、多栏布局、选项卡、任务列表、状态卡、文件卡、链接书签卡、脚注、高亮块(四色)、代码块(**编辑态语法高亮** + 行号 + 语言下拉 + 文件名 + 自动换行开关 + 复制)、LaTeX 公式(**KaTeX 实时预览与编辑**)
+- **块拖拽**:行首 `⋮⋮` 手柄原生拖放重排(蓝色落点线指示位置);`Alt+↑ / ↓` 上下移块,行柄菜单可上移 / 下移 / 创建副本,均为单事务、一步撤销
+- **表格网格选择器**:10 × 10 悬停点选(方向键 + 回车可操作),可开关「首行为表头」或自定义行列(上限 30 × 15)
+- **图片**:缩放手柄支持触屏拖动并显示实时像素尺寸,松手保持宽高比;上下文条「大图预览」灯箱
+- **专注模式 `F8` / 打字机模式 `F9`**:淡化当前块以外的内容 / 光标行保持在视口中部(工具栏「专注」菜单)
+- **历史版本**:自动保留最近 5 份本地快照(内容变化 ≥ 200 字或距上一版 ≥ 10 分钟记一版),状态栏可预览 / 恢复 / 删除
 - **预告下一行**:文末是代码块、表格、画板时,下方常显一行待写行(行首「+」),点一下接着写;代码块随时出得来(空行回车 / `Esc` / `↓`)
-- **行柄「+」菜单**:31 项行操作(H1-H6/高亮/引用/列表/任务/代码/折叠/复制/剪切/删除/缩进/画板/公式…)
-- **斜杠面板**:空行 `/` 唤起,6 组 51 张卡片
-- **上下文工具条**:光标落在链接内 / 选中图片 / 进入表格时,浮现对应操作条;表格列宽可拖拽
+- **行柄「+」菜单**:37 项行操作(H1-H6/高亮/引用/列表/任务/代码/折叠/选项卡/书签卡/脚注/画板/公式/块移动…)
+- **斜杠面板**:空行 `/` 唤起,6 组 54 张卡片
+- **上下文工具条**:光标落在链接内 / 选中图片、书签卡、公式 / 进入表格、选项卡、脚注时,浮现对应操作条;表格列宽可拖拽
 - **划词工具条**:选中文本即在选区上方浮现格式条
 - **AI 面板**:翻译/续写/摘要/优化/生成大纲/画流程图/画思维导图(经适配器对接任意模型)
-- **工具栏**:90 按钮全量;PC 全显,移动端 3 行自适应 + 「更多」
-- **自动大纲/标题折叠、自动保存、格式刷、查找替换浮动条、全屏、导出(Markdown / 网页 / Word / 纯文本)、多主题代码高亮**
+- **工具栏**:91 按钮全量;PC 全显,移动端 3 行自适应 + 「更多」
+- **自动大纲/标题折叠、自动保存、格式刷、查找替换浮动条、全屏、导出(Markdown / 网页 / Word / 纯文本)、多主题代码高亮**;对话框与工具栏带 `role` / `aria-*`,可键盘操作
 
-> 留言/评论场景请看 **[lite 简约版](#lite-简约版留言评论)**:纯文字排版、433KB 单文件,API 与 full 版同形。
+> 留言/评论场景请看 **[lite 简约版](#lite-简约版留言评论)**:纯文字排版、434KB 单文件,API 与 full 版同形。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 快速开始(零后端)
 
@@ -49,8 +54,9 @@ node demo/_serve.mjs        # → http://localhost:8123/demo/
 ```js
 // 方式一:工厂(URL + 可选 CSRF)
 LRYEditor.setAdapter(LRYEditor.createUrlAdapter({
-  base: '/api/editor',                  // 拼接 /upload /list /catch
+  base: '/api/editor',                  // 拼接 /upload /list /catch;路径式端点加 suffix: '.html'
   aiUrl: '/api/ai',                     // OpenAI 兼容 SSE
+  bookmarkMetaUrl: '/api/editor/meta',  // 书签卡「获取信息」(可选)
   csrfHeader: 'X-CSRF-TOKEN',
   csrfToken: () => window.myToken,
   jsonPath: (r) => r.data               // 响应解包
@@ -67,6 +73,8 @@ LRYEditor.setAdapter({
   async list(filetype, start) { /* { list:[{url,title,mtime}], total } */ },
   async catch(sources) { /* { state, list:[{state,url,source}] } */ },
   async ai(messages) { /* 返回字符串(SSE 解析可参考 createUrlAdapter) */ },
+  // 可选:书签卡「获取信息」→ { url, title, desc, icon };不提供时对话框提示手动填写
+  async bookmarkMeta(url) { /* 抓取请在服务端做(内网地址 / 重定向 / 体积都要在服务端拦) */ },
   // 可选大文件分片:uploadChunk(file, { filetype, onProgress })
 });
 ```
@@ -87,6 +95,8 @@ inst.destroy()
 inst.mdApi.toggle()    // Markdown 分栏开关
 inst.aiApi.open()      // AI 面板
 inst.findApi.open()    // 查找替换浮动条(Ctrl+F / Ctrl+H)
+inst.writingApi.setFocus(true)      // 专注模式;setTypewriter(true) 打字机模式(对应 F8 / F9)
+inst.historyApi.open()  // 本地历史版本;saveNow(note) 立即保存一版,list() 取快照列表
 LRYEditor.get('content')  // 按字段名取实例
 ```
 
@@ -105,18 +115,27 @@ LRYEditor.get('content')  // 按字段名取实例
   <span class="lry-task-check">☑</span>…</li></ul>        <!-- 任务列表 -->
 <span class="lry-status lry-status-ok">进行中</span>        <!-- 状态 -->
 <blockquote class="lry-card lry-card-info">…</blockquote>  <!-- 高亮块 -->
-<pre class="brush:js;toolbar:false;">…</pre>                <!-- 代码块(theme:xxx 指定高亮主题) -->
+<pre class="brush:js;toolbar:false;theme:monokai;lry-code-wrap" title="app.js">…</pre>
+                                                       <!-- 代码块:theme 高亮主题、lry-code-wrap 自动换行、title 文件名 -->
+<div class="lry-tabs"><div class="lry-tabs-nav">
+       <span class="lry-tab lry-tab-on">页签一</span><span class="lry-tab">页签二</span></div>
+     <div class="lry-tabpane">…</div><div class="lry-tabpane">…</div></div>  <!-- 选项卡:有且仅有一个 lry-tab-on -->
+<div class="lry-bookmark"><a class="lry-bookmark-link" href="…" target="_blank" rel="noopener">
+     <span class="lry-bookmark-text"><span class="lry-bookmark-title">…</span>
+       <span class="lry-bookmark-desc">…</span><span class="lry-bookmark-url">…</span></span></a></div>  <!-- 书签卡 -->
+<p>正文<sup class="lry-fn">1</sup></p>
+<div class="lry-footnotes"><p class="lry-fn-def"><sup class="lry-fn-label">1</sup> 定义</p></div>  <!-- 脚注 -->
 ```
 
 > 可视化画板的节点坐标与自由元素保存在图源末尾的 `%% lry-layout v1` 注释块中;Mermaid 会忽略它,普通 Markdown 工具仍按自动布局展示。发布端可用 `dist/lry-diagram-layout.js` 还原编辑器中的摆放。
 
-> 服务端做 HTML 白名单过滤时,须放行 `td/th` 上的 `colspan` / `rowspan` / `width` / `style` 与 `a[name]`(页内锚点)——否则合并单元格保存后被拆开、列宽与单元格背景色丢失、锚点失效。
+> 服务端做 HTML 白名单过滤时,须放行 `td/th` 上的 `colspan` / `rowspan` / `width` / `style` 与 `a[name]`(页内锚点)——否则合并单元格保存后被拆开、列宽与单元格背景色丢失、锚点失效。v1.5.0 的块同理:代码块的 `title` 属性与 `lry-code-wrap` 类、选项卡 / 书签卡 / 脚注的 `lry-*` 类与 `sup` 都要放行,否则文件名与换行态丢失、选项卡退化成纵向文字、书签卡退化成普通链接(内容不丢)。
 
 ## lite 简约版(用于留言/评论等)
 
-面向**留言板、文章评论、帖子回复**等轻量输入场景的独立构建:`dist/lry-editor-lite.js`(**433KB / gzip 138KB**,full 版 891KB),全局对象 `window.LRYEditorLite`,与 full 版 **API 完全同形**(页面脚本零学习成本)。
+面向**留言板、文章评论、帖子回复**等轻量输入场景的独立构建:`dist/lry-editor-lite.js`(**434KB / gzip 139KB**,full 版 938KB),全局对象 `window.LRYEditorLite`,与 full 版 **API 完全同形**(页面脚本零学习成本)。
 
-- **纯文字排版**:加粗/斜体/下划线/删除线/行内代码 · 链接(Ctrl+K)/取消链接 · 引用/有序/无序列表 · 待办清单 · Unicode 表情 · 清除格式
+- **纯文字排版**:加粗/斜体/下划线/删除线/行内代码 · 链接(Ctrl+K,默认新窗口打开)/取消链接 · 引用/有序/无序列表 · 待办清单 · Unicode 表情 · 清除格式
 - **划词工具条**(6 钮):选中文本即在选区上方浮现格式条
 - 默认**无**图片上传、表格、标题、代码块、画板、Markdown、AI —— 面越小越安全,服务端只需一个窄白名单过滤器;留言/评论需要贴图时传 `images: true`(工具栏多一个图片按钮,上传走适配器)
 - 字数上限(`maximumWords` 超限硬阻断)、placeholder、只读态、字数计数条

@@ -34,7 +34,7 @@ export function mountBubbleMenu(inst, tools, opts) {
   tools.forEach((t) => {
     if (t === '|') { bar.appendChild(h('span', { class: 'lry-bubble-sep' })); return; }
     const btn = h('button', {
-      type: 'button', class: 'lry-bubble-btn', title: t.title,
+      type: 'button', class: 'lry-bubble-btn', title: t.title, 'aria-label': t.title,
       onclick: (e) => {
         e.preventDefault();
         try { t.run(ed, inst, btn); } catch (err) { console.error('[lry-editor] bubble 命令异常', err); }
@@ -67,7 +67,11 @@ export function mountBubbleMenu(inst, tools, opts) {
   }
 
   function syncActive() {
-    actives.forEach(({ btn, name }) => btn.classList.toggle('lry-bubble-on', ed.isActive(name)));
+    actives.forEach(({ btn, name }) => {
+      const on = ed.isActive(name);
+      btn.classList.toggle('lry-bubble-on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   }
 
   function update() {

@@ -5,17 +5,22 @@ An open-source multi-document rich text editor — Tiptap core, Yuque-style expe
 - **Markdown dual-pane**: source on the left (per-line "+" gutter handle), WYSIWYG on the right, debounced two-way sync without stealing focus, lossless exit, and direct `.md` / `.markdown` import
 - **Diagrams**: mermaid flowcharts / mindmaps / sequence / gantt / UML, rendered live in the editor
 - **Visual free canvas**: edit flowcharts, mindmaps and UML class diagrams directly; multi-select, marquee selection, text/shapes/connectors/stickers/images, context menus, clipboard, zoom and PNG/SVG export. Layout travels with the Mermaid source and shares one layout layer with the renderer
-- **Yuque-style blocks**: folding blocks, column layouts, task lists, status chips, file cards, 4-color callout cards, code blocks (**syntax highlighting while typing** + line numbers + language dropdown + copy), LaTeX math (**live KaTeX preview and editing**)
+- **Yuque-style blocks**: folding blocks, column layouts, tabs, task lists, status chips, file cards, link bookmark cards, footnotes, 4-color callout cards, code blocks (**syntax highlighting while typing** + line numbers + language dropdown + filename + word-wrap toggle + copy), LaTeX math (**live KaTeX preview and editing**)
+- **Block drag & drop**: drag the `⋮⋮` handle at the start of any block (blue drop line); `Alt+↑ / ↓` moves the block, the row menu offers move up / move down / duplicate — each a single transaction, one undo step
+- **Table grid picker**: hover a 10 × 10 grid (arrow keys + Enter work), toggle "first row as header" or type a custom size (up to 30 × 15)
+- **Images**: resize handle works with touch (Pointer Events), shows live pixel size while dragging and keeps the aspect ratio; "preview" lightbox in the context toolbar
+- **Focus mode `F8` / typewriter mode `F9`**: dim everything but the current block / keep the caret line in the middle of the viewport (toolbar "Focus" menu)
+- **Local history**: keeps the last 5 snapshots (one per ≥ 200 characters changed or every 10 minutes); preview / restore / delete from the status bar
 - **Next-line preview**: when the document ends with a code block, table or diagram, a waiting line with an always-visible "+" appears below it — click and keep writing; leaving a code block is always possible (Enter on an empty line / `Esc` / `↓`)
-- **Row-handle "+" menu**: 31 block operations (H1-H6 / callouts / quote / lists / tasks / code / fold / copy / cut / delete / indent / diagrams / formulas…)
-- **Slash menu**: type `/` on an empty line, 51 cards in 6 groups
-- **Context toolbars**: a toolbar appears above the link under the caret / the selected image / inside a table; table columns are drag-resizable
+- **Row-handle "+" menu**: 37 block operations (H1-H6 / callouts / quote / lists / tasks / code / fold / tabs / bookmark / footnote / diagrams / formulas / block moves…)
+- **Slash menu**: type `/` on an empty line, 54 cards in 6 groups
+- **Context toolbars**: a toolbar appears above the link under the caret / a selected image, bookmark card or formula / inside a table, tabs or footnote; table columns are drag-resizable
 - **Selection toolbar**: a format bar pops up above selected text
 - **AI panel**: translate / continue / summarize / polish / outline / flowchart / mindmap (via adapter to any model)
-- **Toolbar**: 90 buttons; full display on desktop, 3-row adaptive with "more" on mobile
-- **Auto outline & heading fold, autosave, format painter, floating find & replace, fullscreen, export (Markdown / HTML / Word / plain text), multi-theme code highlighting**
+- **Toolbar**: 91 buttons; full display on desktop, 3-row adaptive with "more" on mobile
+- **Auto outline & heading fold, autosave, format painter, floating find & replace, fullscreen, export (Markdown / HTML / Word / plain text), multi-theme code highlighting**; dialogs and toolbar carry `role` / `aria-*` and are keyboard operable
 
-> For guestbook / comment / reply scenarios see the **[lite edition](#lite-edition-comments--guestbook)**: text-only formatting, a single 433KB file, same-shape API as the full editor.
+> For guestbook / comment / reply scenarios see the **[lite edition](#lite-edition-comments--guestbook)**: text-only formatting, a single 434KB file, same-shape API as the full editor. Release notes: [CHANGELOG.md](CHANGELOG.md) (Chinese).
 
 ## Quick Start (no backend)
 
@@ -49,8 +54,9 @@ The default **memory adapter** stores images as dataURI and serves a mock AI —
 ```js
 // Option 1: factory (URL + optional CSRF)
 LRYEditor.setAdapter(LRYEditor.createUrlAdapter({
-  base: '/api/editor',                  // appends /upload /list /catch
+  base: '/api/editor',                  // appends /upload /list /catch; add suffix: '.html' for path-style endpoints
   aiUrl: '/api/ai',                     // OpenAI-compatible SSE
+  bookmarkMetaUrl: '/api/editor/meta',  // bookmark card "fetch info" (optional)
   csrfHeader: 'X-CSRF-TOKEN',
   csrfToken: () => window.myToken,
   jsonPath: (r) => r.data
@@ -62,6 +68,8 @@ LRYEditor.setAdapter({
   async list(filetype, start)  { /* → { list:[{url,title,mtime}], total } */ },
   async catch(sources)         { /* → { state, list:[{state,url,source}] } */ },
   async ai(messages)          { /* → string (full model output) */ },
+  // optional: bookmark card "fetch info" → { url, title, desc, icon }; without it the dialog asks for manual input
+  async bookmarkMeta(url)     { /* do the fetching server-side (private ranges / redirects / size limits) */ },
   // optional: async uploadChunk(file, {filetype, onProgress }) — auto-used for >5MB files
 });
 ```
@@ -77,6 +85,8 @@ inst.on('contentChange', cb) | sync() | destroy()
 inst.mdApi.toggle()   // Markdown dual-pane
 inst.aiApi.open()     // AI panel
 inst.findApi.open()   // floating find & replace (Ctrl+F / Ctrl+H)
+inst.writingApi.setFocus(true)      // focus mode; setTypewriter(true) typewriter mode (F8 / F9)
+inst.historyApi.open() // local history; saveNow(note) snapshots immediately, list() returns the snapshots
 LRYEditor.get('content')
 ```
 
@@ -93,18 +103,27 @@ Output HTML is library-agnostic and database-ready; every custom block uses sema
 <ul class="lry-task"><li class="lry-task-item lry-task-done"><span class="lry-task-check">☑</span>…</li></ul>
 <span class="lry-status lry-status-ok">done</span>
 <blockquote class="lry-card lry-card-info">…</blockquote>
-<pre class="brush:js;toolbar:false;">…</pre>            <!-- code block (theme:xxx picks the highlight theme) -->
+<pre class="brush:js;toolbar:false;theme:monokai;lry-code-wrap" title="app.js">…</pre>
+                                                       <!-- code block: theme, word wrap, filename -->
+<div class="lry-tabs"><div class="lry-tabs-nav">
+       <span class="lry-tab lry-tab-on">Tab 1</span><span class="lry-tab">Tab 2</span></div>
+     <div class="lry-tabpane">…</div><div class="lry-tabpane">…</div></div>  <!-- tabs: exactly one lry-tab-on -->
+<div class="lry-bookmark"><a class="lry-bookmark-link" href="…" target="_blank" rel="noopener">
+     <span class="lry-bookmark-text"><span class="lry-bookmark-title">…</span>
+       <span class="lry-bookmark-desc">…</span><span class="lry-bookmark-url">…</span></span></a></div>  <!-- bookmark card -->
+<p>Text<sup class="lry-fn">1</sup></p>
+<div class="lry-footnotes"><p class="lry-fn-def"><sup class="lry-fn-label">1</sup> Definition</p></div>  <!-- footnote -->
 ```
 
 > Canvas coordinates and free elements are stored in a `%% lry-layout v1` comment at the end of the Mermaid source. Mermaid ignores it, so ordinary Markdown tools still render an auto-layout diagram. Load `dist/lry-diagram-layout.js` on the published page to restore the editor layout.
 
-> If your server applies an HTML whitelist, it must keep `colspan` / `rowspan` / `width` / `style` on `td`/`th` and `a[name]` (in-page anchors) — otherwise merged cells are split on save, column widths and cell backgrounds are lost, and anchors stop working.
+> If your server applies an HTML whitelist, it must keep `colspan` / `rowspan` / `width` / `style` on `td`/`th` and `a[name]` (in-page anchors) — otherwise merged cells are split on save, column widths and cell backgrounds are lost, and anchors stop working. The same goes for the blocks added in v1.5.0: the `title` attribute and `lry-code-wrap` class of code blocks and the `lry-*` classes / `sup` of tabs, bookmark cards and footnotes must be allowed, otherwise the filename and wrap state are lost, tabs degrade into stacked text and bookmark cards into plain links (no content is lost).
 
 ## lite edition (comments / guestbook)
 
-A standalone build for lightweight input scenarios — guestbooks, article comments, forum replies: `dist/lry-editor-lite.js` (**433KB / 138KB gzip** vs 891KB full), global `window.LRYEditorLite`, **API identical in shape** to the full editor.
+A standalone build for lightweight input scenarios — guestbooks, article comments, forum replies: `dist/lry-editor-lite.js` (**434KB / 139KB gzip** vs 938KB full), global `window.LRYEditorLite`, **API identical in shape** to the full editor.
 
-- **Text-only formatting**: bold / italic / underline / strike / inline code · link (Ctrl+K) / unlink · quote / ordered & bullet lists · to-do list · Unicode emoji · clear formatting
+- **Text-only formatting**: bold / italic / underline / strike / inline code · link (Ctrl+K, opens in a new tab by default) / unlink · quote / ordered & bullet lists · to-do list · Unicode emoji · clear formatting
 - **Selection toolbar** (6 buttons): a format bar pops up above selected text
 - **No** image upload, tables, headings, code blocks, diagrams, Markdown or AI by default — a minimal surface that only needs a narrow server-side whitelist filter; for guestbooks/comments that need images pass `images: true` (adds one image button, uploads go through the adapter)
 - Word limit (`maximumWords` hard-blocks typing), placeholder, read-only mode, live character counter

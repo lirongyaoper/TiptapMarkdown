@@ -10,6 +10,17 @@ import { Extension } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
 import { STARTER } from '../diagram/kind.js';
 import { focusDiagramAt } from '../ui/mermaid-view.js';
+import { normalizeHref } from '../ui/dialogs.js';
+
+function isSafeImgSrc(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /[\s<>"']/.test(s)) return false;
+  const m = /^([a-z][a-z0-9+.\-]*):/i.exec(s);
+  if (!m) return true;
+  if (/^https?$/i.test(m[1])) return true;
+  if (m[1].toLowerCase() === 'data') return /^data:image\/(png|jpe?g|gif|webp|bmp)(;|,)/i.test(s);
+  return false;
+}
 
 export const TyporaRules = Extension.create({
   name: 'lryTyporaRules',
@@ -17,7 +28,16 @@ export const TyporaRules = Extension.create({
   addKeyboardShortcuts() {
     return {
       /* 高亮(2026-11-23,Notion/语雀同款 Ctrl/⌘+Shift+H;官方 Highlight 扩展无默认快捷键) */
-      'Mod-Shift-h': () => this.editor.commands.toggleMark('lryMark')
+      'Mod-Shift-h': () => this.editor.commands.toggleMark('lryMark'),
+      /* v1.5.0 标题/正文/清除格式快捷键 */
+      'Mod-Alt-0': () => this.editor.commands.setParagraph(),
+      'Mod-Alt-1': () => this.editor.commands.toggleHeading({ level: 1 }),
+      'Mod-Alt-2': () => this.editor.commands.toggleHeading({ level: 2 }),
+      'Mod-Alt-3': () => this.editor.commands.toggleHeading({ level: 3 }),
+      'Mod-Alt-4': () => this.editor.commands.toggleHeading({ level: 4 }),
+      'Mod-Alt-5': () => this.editor.commands.toggleHeading({ level: 5 }),
+      'Mod-Alt-6': () => this.editor.commands.toggleHeading({ level: 6 }),
+      'Mod-\\': () => this.editor.commands.unsetAllMarks()
     };
   },
 
@@ -69,27 +89,29 @@ export const TyporaRules = Extension.create({
           return true;
         }
       },
-      /* [text](url) + 空格 → 链接 */
+      /* [text](url) → 链接(支持行首与行中;排除 ![alt](url) 的图片写法;协议走白名单) */
       {
-        find: /^\[([^\]\n]+)\]\(([^)\s]+)\)$/,
+        find: /(^|[^!])\[([^\]\n]+)\]\(([^)\s]+)\)$/,
         handler({ state, range, match }) {
-          const text = match[1];
-          const href = match[2];
-          if (!text || !href) return false;
+          const lead = match[1] || '';
+          const text = match[2];
+          const r = normalizeHref(match[3]);
+          if (!text || r.error || !r.href) return false;
+          const from = range.from + lead.length;
           const { tr } = state;
-          tr.insertText(text, range.from, range.to);
-          tr.addMark(range.from, range.from + text.length,
-            state.schema.marks.link.create({ href, target: '_blank', rel: 'noopener' }));
+          tr.insertText(text, from, range.to);
+          tr.addMark(from, from + text.length,
+            state.schema.marks.link.create({ href: r.href, target: '_blank', rel: 'noopener' }));
           return true;
         }
       },
-      /* ![alt](url) + 空格 → 图片 */
+      /* ![alt](url) → 图片(支持行首与行中;校验安全地址) */
       {
-        find: /^!\[([^\]\n]*)\]\(([^)\s]+)\)$/,
+        find: /!\[([^\]\n]*)\]\(([^)\s]+)\)$/,
         handler({ state, range, match }) {
           const alt = match[1] || '';
-          const src = match[2];
-          if (!src) return false;
+          const src = (match[2] || '').trim();
+          if (!isSafeImgSrc(src)) return false;
           const img = state.schema.nodes.image.create({ src, alt, title: alt || null });
           const { tr } = state;
           tr.replaceWith(range.from, range.to, img);

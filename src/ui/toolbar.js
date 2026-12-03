@@ -2,8 +2,9 @@
  * 工具栏:90 按钮全量注册(对齐旧 UEditor 默认工具栏),含下拉组。
  * toolbarConfig 为 [['cmd'|'cmd:arg'|'|', …]] 二维数组(多行)。
  */
-import { h, popover, closePopover, toast } from './dom.js';
-import { CellSelection } from '@tiptap/pm/tables';
+import { h, popover, closePopover, toast, hasOpenDialog, hasOpenPopover } from './dom.js';
+import { CellSelection, TableMap, mergeCells, splitCell } from '@tiptap/pm/tables';
+import { Selection } from '@tiptap/pm/state';
 import { ICONS } from './icons.js';
 import { FONTS, FONT_SIZES, LINE_HEIGHTS, LETTER_SPACINGS, ROW_SPACINGS, CODE_LANGS } from '../config.js';
 import { DIALOGS } from './dialogs.js';
@@ -13,6 +14,8 @@ import { openFormulaDialog } from './formula.js';
 import { openScrawlDialog } from './scrawl.js';
 import { typesetDoc, TYPESET_DEFAULTS } from './autotypeset.js';
 import { openExportMenu } from './exporters.js';
+import { openTableGrid } from './table-grid.js';
+import { openWritingMenu } from './writing-mode.js';
 
 /* ---------- 命令实现 ---------- */
 function indentBlock(ed, dir) {
@@ -66,8 +69,8 @@ function setImageAlign(inst, mode) {
   ed.view.dispatch(tr);
 }
 
-/* 表格:向右/向下合并(构造 CellSelection 后 mergeCells) */
-function mergeDirection(ed, dir) {
+/* 表格:向右/向下合并(按 TableMap 找相邻格构造 CellSelection 后 mergeCells) */
+export function mergeDirection(ed, dir) {
   const { state } = ed;
   const $from = state.selection.$from;
   let cellDepth = -1, cellNode = null;
@@ -75,36 +78,88 @@ function mergeDirection(ed, dir) {
     const n = $from.node(d);
     if (n.type.spec.tableRole === 'cell' || n.type.spec.tableRole === 'header_cell') { cellDepth = d; cellNode = n; break; }
   }
-  if (!cellNode) { toast('请先将光标置于表格内', 'error'); return; }
-  const row = $from.node(cellDepth - 1);
-  const cellStart = $from.before(cellDepth);
-  /* 行内索引 */
-  let cellIndex = -1, acc = 0;
-  row.forEach((c, _, i) => { if (c === cellNode) cellIndex = i; });
-  if (cellIndex < 0) return;
-  if (dir === 'right') {
-    if (cellIndex >= row.childCount - 1) { toast('已是最右单元格', 'error'); return; }
-    const rightStart = cellStart + cellNode.nodeSize;
-    ed.view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, cellStart, rightStart)));
-    ed.chain().mergeCells().run();
-  } else {
-    /* down: 在下一行找同列起点 */
-    const tableDepth = cellDepth + 2; /* row 的父是 table(row=depth-1, table=depth+1?保守:向上找 tableRole=table) */
-    let d = cellDepth + 1;
-    while (d <= $from.depth && $from.node(d).type.spec.tableRole !== 'table') d++;
-    if (d > $from.depth) return;
-    const rowStart = $from.before(cellDepth - 1);
-    const nextRowStart = rowStart + row.nodeSize;
-    if (nextRowStart >= $from.end(d)) { toast('已是最后一行', 'error'); return; }
-    /* 下一行内第 cellIndex 个 cell 的位置(考虑 colspan 简化为按 cell 序) */
-    const nextRow = state.doc.nodeAt(nextRowStart);
-    if (!nextRow) return;
-    let pos = nextRowStart + 1;
-    for (let i = 0; i < cellIndex && i < nextRow.childCount; i++) pos += nextRow.child(i).nodeSize;
-    if (cellIndex >= nextRow.childCount) { toast('下列单元格不足', 'error'); return; }
-    ed.view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, cellStart, pos)));
-    ed.chain().mergeCells().run();
+  if (!cellNode) { toast('请先将光标置于表格内', 'error'); return false; }
+  let tableDepth = -1;
+  for (let d = cellDepth - 1; d > 0; d--) {
+    if ($from.node(d).type.spec.tableRole === 'table') { tableDepth = d; break; }
   }
+  if (tableDepth < 0) return false;
+  const table = $from.node(tableDepth);
+  const tableStart = $from.start(tableDepth);
+  const cellStart = $from.before(cellDepth);
+  const map = TableMap.get(table);
+  const rect = map.findCell(cellStart - tableStart);
+  if (dir === 'right') {
+    if (rect.right >= map.width) { toast('已是最右单元格', 'error'); return false; }
+    const targetOff = map.map[rect.top * map.width + rect.right];
+    const targetPos = tableStart + targetOff;
+    ed.view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, cellStart, targetPos)));
+    return ed.chain().mergeCells().run();
+  }
+  if (rect.bottom >= map.height) { toast('已是最后一行', 'error'); return false; }
+  const targetOff = map.map[rect.bottom * map.width + rect.left];
+  const targetPos = tableStart + targetOff;
+  ed.view.dispatch(state.tr.setSelection(CellSelection.create(state.doc, cellStart, targetPos)));
+  return ed.chain().mergeCells().run();
+}
+
+/* 按方向拆分单元格:
+   - rows:只沿行拆(保留原 colspan,变成 rowspan 行宽为 colspan 的单元格)
+   - cols:只沿列拆(保留原 rowspan,变成 colspan 列高为 rowspan 的单元格) */
+export function splitCellByDir(ed, axis) {
+  const { state } = ed;
+  const $from = state.selection.$from;
+  let cellDepth = -1, cellNode = null;
+  for (let d = $from.depth; d > 0; d--) {
+    const n = $from.node(d);
+    if (n.type.spec.tableRole === 'cell' || n.type.spec.tableRole === 'header_cell') { cellDepth = d; cellNode = n; break; }
+  }
+  if (!cellNode) { toast('请先将光标置于表格内', 'error'); return false; }
+  const rs = cellNode.attrs.rowspan || 1;
+  const cs = cellNode.attrs.colspan || 1;
+  if (axis === 'rows' && rs <= 1) { toast('该单元格未跨行,无法拆分成行', 'error'); return false; }
+  if (axis === 'cols' && cs <= 1) { toast('该单元格未跨列,无法拆分成列', 'error'); return false; }
+  let tableDepth = -1;
+  for (let d = cellDepth - 1; d > 0; d--) {
+    if ($from.node(d).type.spec.tableRole === 'table') { tableDepth = d; break; }
+  }
+  if (tableDepth < 0) return false;
+  const tableStart = $from.start(tableDepth);
+  const mapBefore = TableMap.get($from.node(tableDepth));
+  const rect = mapBefore.findCell($from.before(cellDepth) - tableStart);
+  /* 整个拆分只派发一个事务 → 一次点击 = 一步撤销。
+     做法:各命令先在一份"草稿状态"上干跑(派发只落到草稿上,不碰编辑器),收集它们产生的步骤,
+     最后把全部步骤按序放进同一个 tr 一次派发。(此前拆分后逐行 dispatch + mergeCells,真浏览器里
+     要按两次 Ctrl+Z 才回到拆分前;2026-12-02 实测。也曾试过整条命令链共用 tr,但 splitCell 之后
+     mergeCells 拿不到中间状态,作罢) */
+  let scratch = state;
+  const collected = [];
+  const dry = (tr) => { scratch = scratch.apply(tr); collected.push(tr); };
+  splitCell(scratch, dry);
+  const remerge = axis === 'rows' ? cs > 1 : rs > 1; /* 另一维原本为 1 时 splitCell 已直接得到目标形状 */
+  if (remerge) {
+    const lines = axis === 'rows'
+      ? Array.from({ length: rect.bottom - rect.top }, (_, k) => rect.top + k)
+      : Array.from({ length: rect.right - rect.left }, (_, k) => rect.left + k);
+    lines.forEach((line) => {
+      /* 每合并一行 / 列表格结构就变一次,映射表按草稿状态的重取 */
+      const tbl = scratch.doc.nodeAt(tableStart - 1);
+      if (!tbl) return;
+      const m = TableMap.get(tbl);
+      const a = axis === 'rows' ? tableStart + m.map[line * m.width + rect.left] : tableStart + m.map[rect.top * m.width + line];
+      const b = axis === 'rows' ? tableStart + m.map[line * m.width + rect.right - 1] : tableStart + m.map[(rect.bottom - 1) * m.width + line];
+      if (a === b) return;
+      dry(scratch.tr.setSelection(CellSelection.create(scratch.doc, a, b)));
+      mergeCells(scratch, dry);
+    });
+  }
+  if (!collected.length) return false;
+  const tr = state.tr;
+  collected.forEach((t) => t.steps.forEach((step) => tr.step(step)));
+  /* 最终选区要落到真正的 tr.doc 上:草稿状态的选区对象绑定的是草稿文档,不能直接塞进来 */
+  tr.setSelection(Selection.fromJSON(tr.doc, scratch.selection.toJSON()));
+  ed.view.dispatch(tr.scrollIntoView());
+  return true;
 }
 
 function insertParagraphBeforeTable(ed) {
@@ -139,7 +194,7 @@ function formatPainter(inst, btn) {
   toast('已拾取格式,选中目标文本后自动应用');
 }
 function engagePainter(inst) {
-  if (!inst._painter || inst.editor.state.selection.empty) return;
+  if (!inst._painter || inst._painterDragging || inst.editor.state.selection.empty) return;
   const ed = inst.editor;
   const p = inst._painter;
   const chain = ed.chain().focus();
@@ -148,16 +203,22 @@ function engagePainter(inst) {
     if (picked) chain.setMark(mn, picked.attrs);
     else chain.unsetMark(mn);
   });
-  /* textStyle 家族(color/字号/字体/背景)整组重放 */
+  /* textStyle 家族(color/字号/字体/背景)整组重放;未拾取时显式清除目标既有样式 */
   const ts = p.marks.find((m) => m.type.name === 'textStyle');
   if (ts) chain.setMark('textStyle', ts.attrs);
+  else chain.unsetMark('textStyle');
   chain.run();
-  if (p.block === 'paragraph' || p.block.startsWith('heading')) {
-    ed.chain().focus().updateAttributes(p.block, p.blockAttrs).run();
+  if (p.block === 'heading') {
+    ed.chain().focus().setHeading({ level: p.blockAttrs.level || 2 }).updateAttributes('heading', p.blockAttrs).run();
+  } else if (p.block === 'paragraph') {
+    ed.chain().focus().setParagraph().updateAttributes('paragraph', p.blockAttrs).run();
   }
   inst._painter = null;
   const btn = inst.wrapper.querySelector('[data-cmd=formatmatch]');
-  if (btn) btn.classList.remove('lry-btn-tool-active');
+  if (btn) {
+    btn.classList.remove('lry-btn-tool-active');
+    btn.setAttribute('aria-pressed', 'false');
+  }
 }
 
 /* ---------- 按钮注册表 ---------- */
@@ -182,7 +243,8 @@ const REG = {
   unlink: { icon: 'unlink', title: '取消链接', cmd: 'unsetLink' },
   horizontal: { icon: 'horizontal', title: '分隔线', cmd: 'setHorizontalRule' },
   pagebreak: { icon: 'pagebreak', title: '分页符', cmd: 'insertPageBreak' },
-  fullscreen: { icon: 'fullscreen', title: '全屏', toggle: 'fullscreen' },
+  fullscreen: { icon: 'fullscreen', title: '全屏 (Ctrl+Shift+Enter)', toggle: 'fullscreen' },
+  focusmode: { icon: 'focus', title: '专注 / 打字机模式 (F8/F9)', custom: (i, b) => openWritingMenu(b, i) },
   source: { icon: 'source', title: '源码', dlg: 'source' },
   preview: { icon: 'preview', title: '预览', dlg: 'preview' },
   print: { icon: 'print', title: '打印', dlg: 'print' },
@@ -214,12 +276,12 @@ const REG = {
   deletecol: { icon: 'deletecol', title: '删除列', cmd: 'deleteColumn' },
   mergecells: { icon: 'mergecells', title: '合并单元格', cmd: 'mergeCells' },
   splittocells: { icon: 'splitcells', title: '拆分单元格', cmd: 'splitCell' },
-  splittorows: { icon: 'splitcells', title: '拆分成行', cmd: 'splitCell' },
-  splittocols: { icon: 'splitcells', title: '拆分成列', cmd: 'splitCell' },
+  splittorows: { icon: 'splitcells', title: '拆分成行', fn: (i) => splitCellByDir(ED(i), 'rows') },
+  splittocols: { icon: 'splitcells', title: '拆分成列', fn: (i) => splitCellByDir(ED(i), 'cols') },
   insertparagraphbeforetable: { icon: 'paragraph', title: '表格前插段', fn: (i) => insertParagraphBeforeTable(ED(i)) },
   mergeright: { icon: 'mergeright', title: '向右合并', fn: (i) => mergeDirection(ED(i), 'right') },
   mergedown: { icon: 'mergedown', title: '向下合并', fn: (i) => mergeDirection(ED(i), 'down') },
-  inserttable: { icon: 'table', title: '插入表格', cmd: 'insertTable', args: { rows: 3, cols: 3, withHeaderRow: true } },
+  inserttable: { icon: 'table', title: '插入表格', custom: (i, b) => openTableGrid(b, i) },
   indent: { icon: 'indent', title: '增加缩进', fn: (i) => indentBlock(ED(i), 1) },
   outdent: { icon: 'outdent', title: '减少缩进', fn: (i) => indentBlock(ED(i), -1) },
   /* 首行自动缩进:全文模式开关(开启后新段落自动续用,详见 extensions/blocks.js FirstLineIndent) */
@@ -310,16 +372,16 @@ function dropdownItems(kind, inst) {
       { label: '正文', pick: () => ed.chain().focus().setParagraph().run() }
     ];
     case 'lineheight': return LINE_HEIGHTS.map((v) => ({
-      label: v, pick: () => ed.chain().focus().updateAttributes('paragraph', { lineHeight: v === '1' ? null : v }).run()
+      label: v, pick: () => ed.chain().focus().setBlockStyle('lineHeight', v === '1' ? null : v).run()
     }));
     case 'letterspacing': return LETTER_SPACINGS.map((v) => ({
-      label: v, pick: () => ed.chain().focus().updateAttributes('paragraph', { letterSpacing: v === '0' ? null : v }).run()
+      label: v, pick: () => ed.chain().focus().setBlockStyle('letterSpacing', v === '0' ? null : v).run()
     }));
     case 'rowspacingtop': return ROW_SPACINGS.map((v) => ({
-      label: v, pick: () => ed.chain().focus().updateAttributes('paragraph', { marginTop: v === '0' ? null : v }).run()
+      label: v, pick: () => ed.chain().focus().setBlockStyle('marginTop', v === '0' ? null : v).run()
     }));
     case 'rowspacingbottom': return ROW_SPACINGS.map((v) => ({
-      label: v, pick: () => ed.chain().focus().updateAttributes('paragraph', { marginBottom: v === '0' ? null : v }).run()
+      label: v, pick: () => ed.chain().focus().setBlockStyle('marginBottom', v === '0' ? null : v).run()
     }));
     case 'codelang': return Object.keys(CODE_LANGS).map((id) => ({
       label: CODE_LANGS[id], hint: id,
@@ -403,16 +465,26 @@ export function mountToolbar(inst) {
       const spec = REG[cmd];
       if (!spec) return;
       let btn;
-      const base = { type: 'button', class: 'lry-tool-btn', 'data-cmd': cmd, title: spec.title || (spec.label || cmd) + (spec.dropdown ? ' ▾' : '') };
+      const labelText = spec.title || spec.label || cmd;
+      const base = {
+        type: 'button', class: 'lry-tool-btn', 'data-cmd': cmd,
+        title: spec.title || (spec.label || cmd) + (spec.dropdown ? ' ▾' : ''),
+        'aria-label': labelText
+      };
       if (spec.dropdown) {
         btn = h('button', Object.assign({}, base, {
+          'aria-haspopup': 'true',
+          'aria-expanded': 'false',
           onclick: (e) => {
+            const trigger = e.currentTarget;
             const items = dropdownItems(spec.dropdown, inst);
-            popover(e.currentTarget, h('div', { class: 'lry-menu lry-menu-scroll' },
+            trigger.setAttribute('aria-expanded', 'true');
+            popover(trigger, h('div', { class: 'lry-menu lry-menu-scroll' },
               items.map((it) => h('button', { type: 'button', class: 'lry-menu-item', onclick: () => { it.pick(); closePopover(); } },
                 it.html ? h('span', { class: 'lry-menu-html', html: it.html }) : null,
                 h('span', { class: 'lry-menu-text' }, it.label),
-                it.hint ? h('span', { class: 'lry-menu-hint' }, it.hint) : null))));
+                it.hint ? h('span', { class: 'lry-menu-hint' }, it.hint) : null))),
+              { onClose: () => trigger.setAttribute('aria-expanded', 'false') });
           }
         }),
         spec.icon ? h('span', { class: 'lry-tool-icon', html: ICONS[spec.icon] }) : null,
@@ -428,6 +500,7 @@ export function mountToolbar(inst) {
             if (spec.toggle === 'pastePlain') {
               inst._pastePlain = !inst._pastePlain;
               b.classList.toggle('lry-btn-tool-active', inst._pastePlain);
+              b.setAttribute('aria-pressed', inst._pastePlain ? 'true' : 'false');
               toast(inst._pastePlain ? '已开启纯文本粘贴' : '已关闭纯文本粘贴');
               return;
             }
@@ -485,13 +558,14 @@ export function mountToolbar(inst) {
     window.removeEventListener('orientationchange', onRz);
   };
 
-  /* 激活态同步 */
+  /* 激活态同步(保留非选区派生开关态:全屏/纯文本粘贴/格式刷/Markdown分栏/专注/打字机) */
   const sync = () => {
     bar.querySelectorAll('.lry-tool-btn').forEach((b) => {
       const cmd = b.dataset.cmd;
       const spec = REG[cmd];
       if (!spec || spec.dropdown) return;
       let active = false;
+      let toggleable = true;
       if (spec.cmd === 'toggleBold') active = ed.isActive('bold');
       else if (spec.cmd === 'toggleItalic') active = ed.isActive('italic');
       else if (spec.cmd === 'toggleUnderline') active = ed.isActive('underline');
@@ -503,34 +577,62 @@ export function mountToolbar(inst) {
       else if (spec.cmd === 'toggleFirstLineIndent') active = !!(ed.storage.lryFirstLineIndent && ed.storage.lryFirstLineIndent.enabled);
       else if (spec.cmd === 'toggleOrderedList') active = ed.isActive('orderedList');
       else if (spec.cmd === 'toggleBulletList') active = ed.isActive('bulletList');
+      else if (cmd === 'lrymark') active = ed.isActive('lryMark');
+      else if (cmd === 'fullscreen') active = inst.wrapper.classList.contains('lry-fullscreen');
+      else if (cmd === 'pasteplain') active = !!inst._pastePlain;
+      else if (cmd === 'formatmatch') active = !!inst._painter;
+      else if (cmd === 'markdown') active = !!(inst.mdApi && inst.mdApi.isActive && inst.mdApi.isActive());
+      else if (cmd === 'focusmode') active = !!(inst.writingApi && (inst.writingApi.isFocus() || inst.writingApi.isTypewriter()));
       else if (spec.blockStyle && spec.blockStyle[0] === 'align') {
         const $from = ed.state.selection.$from;
         active = $from.parent.attrs && $from.parent.attrs.align === spec.blockStyle[1];
       } else if (spec.blockStyle && spec.blockStyle[0] === 'dir') {
         const $from = ed.state.selection.$from;
         active = $from.parent.attrs && $from.parent.attrs.dir === spec.blockStyle[1];
+      } else {
+        toggleable = false;
       }
       b.classList.toggle('lry-btn-tool-active', active);
+      if (toggleable) b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   };
   ed.on('selectionUpdate', sync);
   ed.on('transaction', sync);
+  inst._toolbarSync = sync;
   sync();
 
-  /* 格式刷:应用一次后自动退出 */
+  /* 格式刷:拖选期间暂缓,等 mouseup 选区稳定后再应用;键盘/程序化选区则立即应用 */
+  const onPainterDown = () => { if (inst._painter) inst._painterDragging = true; };
+  const onPainterUp = () => {
+    if (!inst._painterDragging) return;
+    inst._painterDragging = false;
+    setTimeout(() => engagePainter(inst), 0);
+  };
+  ed.view.dom.addEventListener('mousedown', onPainterDown);
+  window.addEventListener('mouseup', onPainterUp);
+  const prevCleanup = inst._toolbarAdaptiveCleanup;
+  inst._toolbarAdaptiveCleanup = () => {
+    if (prevCleanup) prevCleanup();
+    ed.view.dom.removeEventListener('mousedown', onPainterDown);
+    window.removeEventListener('mouseup', onPainterUp);
+  };
   ed.on('selectionUpdate', () => engagePainter(inst));
+  inst._toggleFullscreen = () => toggleFullscreen(inst, bar.querySelector('[data-cmd=fullscreen]'));
 }
 
 function toggleFullscreen(inst, btn) {
   const w = inst.wrapper;
   const on = w.classList.toggle('lry-fullscreen');
-  btn.classList.toggle('lry-btn-tool-active', on);
+  if (btn) {
+    btn.classList.toggle('lry-btn-tool-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
   if (on) {
     inst._fsPrevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     if (!inst._fsEsc) {
       inst._fsEsc = (e) => {
-        if (e.key === 'Escape' && inst.wrapper.classList.contains('lry-fullscreen')) {
+        if (e.key === 'Escape' && inst.wrapper.classList.contains('lry-fullscreen') && !hasOpenDialog() && !hasOpenPopover()) {
           toggleFullscreen(inst, btn);
         }
       };

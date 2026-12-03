@@ -18,7 +18,7 @@ function normalizeMermaidHtml(html) {
   return normalizeYuqueHtml(html);
 }
 import { DOMSerializer } from '@tiptap/pm/model';
-import { h, popover, closePopover, toast } from '../ui/dom.js';
+import { h, popover, closePopover, toast, copyText } from '../ui/dom.js';
 import { insertMarkdownText, readMarkdownFile } from './paste.js';
 
 const VIEW_KEY = 'lry-editor-md-view';
@@ -72,9 +72,16 @@ export function mountMarkdownMode(inst) {
     srcwrap.appendChild(gutter);
     srcwrap.appendChild(ta);
     pane.appendChild(srcwrap);
-    /* gutter 同步:行数重建 + 滚动跟随 */
+    /* gutter 同步:行数重建 + 滚动跟随;软换行时估算每行视觉行高,防止长行导致后续行柄错位 */
     const syncGutter = () => {
-      const lines = ta.value.split('\n').length;
+      const lineArr = ta.value.split('\n');
+      const lines = lineArr.length;
+      const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(ta) : null;
+      const lh = cs && parseFloat(cs.lineHeight) ? parseFloat(cs.lineHeight) : 22.1;
+      const padL = cs ? (parseFloat(cs.paddingLeft) || 0) : 0;
+      const padR = cs ? (parseFloat(cs.paddingRight) || 0) : 0;
+      const innerW = ta.clientWidth ? Math.max(80, ta.clientWidth - padL - padR) : 0;
+      const charW = cs && parseFloat(cs.fontSize) ? parseFloat(cs.fontSize) * 0.62 : 8;
       if (gutter.childElementCount !== lines) {
         gutter.textContent = '';
         for (let i = 0; i < lines; i++) {
@@ -82,6 +89,7 @@ export function mountMarkdownMode(inst) {
           b.type = 'button';
           b.className = 'lry-md-rowbtn';
           b.title = '行操作';
+          b.setAttribute('aria-label', '第 ' + (i + 1) + ' 行操作');
           b.textContent = '+';
           b.dataset.line = String(i);
           b.addEventListener('mousedown', (e) => {
@@ -89,7 +97,25 @@ export function mountMarkdownMode(inst) {
             e.stopPropagation();
             openSrcLineMenu(inst, ta, i, b);
           });
+          b.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              openSrcLineMenu(inst, ta, i, b);
+            }
+          });
           gutter.appendChild(b);
+        }
+      }
+      if (innerW > 0) {
+        const cols = Math.max(12, Math.floor(innerW / charW));
+        for (let i = 0; i < lines; i++) {
+          /* 粗算视觉行数(中文按 2 格,ASCII 按 1 格)以对齐软换行 */
+          const s = lineArr[i];
+          let w = 0;
+          for (let j = 0; j < s.length; j++) w += s.charCodeAt(j) > 127 ? 2 : 1;
+          const wrapRows = Math.max(1, Math.ceil(w / cols));
+          gutter.children[i].style.height = (wrapRows * lh).toFixed(1) + 'px';
         }
       }
       gutter.scrollTop = ta.scrollTop;
@@ -104,17 +130,18 @@ export function mountMarkdownMode(inst) {
     pane.appendChild(contentEl); /* 预览栏 = 编辑器本体(移动不重载) */
 
     /* 布局记忆:<640px 默认堆叠,其余并排;可手动切换并记忆 */
-    let stacked = (wrap.clientWidth < 640)
-      ? localStorage.getItem(VIEW_KEY) !== 'side'
-      : localStorage.getItem(VIEW_KEY) === 'stack';
+    let savedView = null;
+    try { savedView = localStorage.getItem(VIEW_KEY); } catch (e) { savedView = null; }
+    let stacked = (wrap.clientWidth < 640) ? savedView !== 'side' : savedView === 'stack';
     const layoutBtn = bar.querySelector('.lry-md-layout-btn');
     const applyView = () => {
       wrap.classList.toggle('lry-md-stack', stacked);
       layoutBtn.textContent = stacked ? '⇔ 并排' : '⇕ 堆叠';
+      setTimeout(syncGutter, 30);
     };
     layoutBtn.addEventListener('click', () => {
       stacked = !stacked;
-      localStorage.setItem(VIEW_KEY, stacked ? 'stack' : 'side');
+      try { localStorage.setItem(VIEW_KEY, stacked ? 'stack' : 'side'); } catch (e) { /* ignore */ }
       applyView();
     });
     applyView();
@@ -166,6 +193,7 @@ export function mountMarkdownMode(inst) {
     const atEnd = pos >= els.ta.value.length;
     els.ta.value = md;
     if (atEnd) els.ta.selectionStart = els.ta.selectionEnd = els.ta.value.length;
+    els.syncGutter();
   }
 
   /* 顶层块差分:仅替换中间变动段 */
@@ -188,10 +216,26 @@ export function mountMarkdownMode(inst) {
     let s = 0;
     while (s < oldBlocks.length - p && s < newBlocks.length - p
       && oldBlocks[oldBlocks.length - 1 - s] === newBlocks[newBlocks.length - 1 - s]) s++;
+    if (p + s === oldBlocks.length && p + s === newBlocks.length) return; /* 无变化 */
+    const mid = newBlocks.slice(p, newBlocks.length - s).join('');
+    const delCount = oldBlocks.length - p - s;
+    /* 纯文末追加(p === oldBlocks.length, delCount === 0):在文档尾插入,不再全量 setContent */
+    if (delCount === 0) {
+      if (!mid) return;
+      const insertPos = p === oldBlocks.length ? ed.state.doc.content.size : posOfTopBlock(ed, p);
+      if (insertPos === null) {
+        suppressPreviewSync = true;
+        ed.commands.setContent(newHtml);
+        suppressPreviewSync = false;
+        return;
+      }
+      suppressPreviewSync = true;
+      ed.chain().insertContentAt(insertPos, mid).run();
+      suppressPreviewSync = false;
+      return;
+    }
     const from = posOfTopBlock(ed, p);
-    /* 变更区为块 [p, old.length-s-1],终点取该区最后一块的块尾。
-       2026-11-22 修复 off-by-one:原取 old.length-s(即首个保留尾块)的块尾,
-       导致保留尾块被并入替换范围整块删除(高亮块内回车 → 预览侧卡片消失即此因)。 */
+    /* 变更区为块 [p, old.length-s-1],终点取该区最后一块的块尾。 */
     const to = posOfTopBlockEnd(ed, oldBlocks.length - s - 1);
     if (from === null || to === null) {
       suppressPreviewSync = true;
@@ -199,11 +243,14 @@ export function mountMarkdownMode(inst) {
       suppressPreviewSync = false;
       return;
     }
-    if (p + s === oldBlocks.length && p + s === newBlocks.length) return; /* 无变化 */
-    const mid = newBlocks.slice(p, newBlocks.length - s).join('');
-    if (!mid && from === to) return;
     suppressPreviewSync = true;
-    ed.chain().insertContentAt({ from, to }, mid || '<p></p>').run();
+    if (!mid) {
+      /* 删除顶层块:若文档仍有其余保留块,直接删除范围不补多余空段;全删时保留空段落 */
+      if (p + s > 0) ed.view.dispatch(ed.state.tr.delete(from, to));
+      else ed.commands.setContent('<p></p>');
+    } else {
+      ed.chain().insertContentAt({ from, to }, mid).run();
+    }
     suppressPreviewSync = false;
   }
   function posOfTopBlock(ed, idx) {
@@ -419,10 +466,10 @@ export function openSrcLineMenu(inst, ta, line, anchor) {
     I('公式(块级)', wrapSingleton('$$', '$$'), '$$'),
 
     G('操作'),
-    I('复制行', async () => { try { await navigator.clipboard.writeText(cur()); toast('已复制该行', 'success'); } catch (e) { toast('复制失败', 'error'); } }),
-    I('剪切行', async () => { try { await navigator.clipboard.writeText(cur()); } catch (e) { /* 仍执行 */ } const lines = ta.value.split('\n'); lines.splice(line, 1); writeBack(ta, lines, Math.max(0, line - 1)); toast('已剪切', 'success'); }),
+    I('复制行', () => { copyText(cur()).then(() => toast('已复制该行', 'success'), () => toast('复制失败', 'error')); }),
+    I('剪切行', () => { copyText(cur()).catch(() => {}); const lines = ta.value.split('\n'); lines.splice(line, 1); writeBack(ta, lines, Math.max(0, line - 1)); toast('已剪切', 'success'); }),
     I('删除行', () => { const lines = ta.value.split('\n'); lines.splice(line, 1); writeBack(ta, lines, Math.max(0, line - 1)); }),
-    I('增加缩进', () => setLinePrefix(ta, line, '  ', /^\s{0,2}(?=\S)/)),
+    I('增加缩进', () => { const lines = ta.value.split('\n'); lines[line] = '  ' + lines[line]; writeBack(ta, lines, line); }),
     I('减少缩进', () => { const lines = ta.value.split('\n'); lines[line] = lines[line].replace(/^ {1,2}/, ''); writeBack(ta, lines, line); }),
 
     G('插入(下方)'),

@@ -37,16 +37,8 @@ export function collectMatches(doc, query, opts) {
     catch (e) { res.error = '正则表达式有误:' + e.message; return res; }
   }
   const caseSensitive = !!opts.caseSensitive;
-  doc.descendants((node, pos) => {
-    if (!node.isTextblock) return true;
-    let text = '';
-    const starts = [];
-    const base = pos + 1;
-    node.forEach((child, offset) => {
-      if (!child.isText || !child.text) return;
-      for (let i = 0; i < child.text.length; i++) starts.push(base + offset + i);
-      text += child.text;
-    });
+  const scanRun = (text, starts) => {
+    if (!text) return;
     let hay = text;
     if (!caseSensitive && !re) {
       hay = text.toLowerCase();
@@ -54,8 +46,9 @@ export function collectMatches(doc, query, opts) {
     }
     const needle = caseSensitive ? q : q.toLowerCase();
     const add = (i, len) => {
+      if (len <= 0) return;
       if (opts.wholeWord && ((i > 0 && WORD.test(text[i - 1])) || (i + len < text.length && WORD.test(text[i + len])))) return;
-      res.matches.push({ from: starts[i], to: starts[i] + len });
+      res.matches.push({ from: starts[i], to: starts[i + len - 1] + 1 });
     };
     if (re) {
       re.lastIndex = 0;
@@ -75,6 +68,22 @@ export function collectMatches(doc, query, opts) {
         if (res.matches.length >= MAX_MATCHES) break;
       }
     }
+  };
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    let text = '';
+    let starts = [];
+    const base = pos + 1;
+    /* 遇行内原子(图片/硬换行/行内公式等)分段扫描:避免跨原子拼成假匹配或算错 to 误删原子 */
+    node.forEach((child, offset) => {
+      if (child.isText && child.text) {
+        for (let i = 0; i < child.text.length; i++) starts.push(base + offset + i);
+        text += child.text;
+      } else {
+        if (text) { scanRun(text, starts); text = ''; starts = []; }
+      }
+    });
+    if (text) scanRun(text, starts);
     return false; /* 不下钻文本块子节点 */
   });
   return res;
@@ -96,10 +105,14 @@ function refresh(st, doc, ref) {
 function findPlugin(st) {
   return new Plugin({
     key,
-    /* pos:当前匹配起点,随文档变化映射(保持高亮不跳) */
+    /* pos:当前匹配起点,优先响应显式 meta(如 replaceOne 推进到替换文本后),其余按文档变更映射 */
     state: {
       init: () => ({ pos: null }),
       apply(tr, value) {
+        const meta = tr.getMeta(key);
+        if (meta && Object.prototype.hasOwnProperty.call(meta, 'pos')) {
+          return { pos: meta.pos == null ? null : meta.pos };
+        }
         if (!tr.docChanged || value.pos == null) return value;
         return { pos: tr.mapping.map(value.pos, 1) };
       }
